@@ -45,7 +45,10 @@ export default function InstructorReports() {
   const tabParam = params.get('tab')
   const tab = tabParam === 'all' || tabParam === 'review' || tabParam === 'appeals' ? tabParam : 'courses'
   const [search, setSearch] = useState('')
-  const { data: groups = [], isLoading, isError, refetch } = useReportCourses()
+  // Cards: only courses whose Lab Boy roster and work schedule are confirmed.
+  // Course filters on the report lists keep every course.
+  const { data: groups = [], isLoading, isError, refetch } = useReportCourses({ readyOnly: true })
+  const { data: allGroups = [] } = useReportCourses()
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -53,7 +56,7 @@ export default function InstructorReports() {
     return groups.filter((g) => g.code.toLowerCase().includes(q) || g.title.toLowerCase().includes(q))
   }, [groups, search])
 
-  const courseOptions = groups.flatMap((g) => g.sections.map((s) => ({
+  const courseOptions = allGroups.flatMap((g) => g.sections.map((s) => ({
     value: s.id,
     label: `${g.code} Sec ${s.section ?? '-'} (ภาคเรียนที่ ${g.semester})`,
   })))
@@ -127,7 +130,10 @@ export default function InstructorReports() {
               {Array.from({ length: 3 }).map((_, i) => <SkeletonCard key={i} />)}
             </div>
           ) : filtered.length === 0 ? (
-            <EmptyState title="ไม่พบรายวิชา" description="รายวิชาที่ท่านเป็นผู้สอนตามรายชื่อของภาควิชาจะแสดงที่นี่" />
+            <EmptyState
+              title={search.trim() ? 'ไม่พบรายวิชาที่ค้นหา' : 'ยังไม่มีรายวิชาที่พร้อมบันทึกการปฏิบัติงาน'}
+              description="รายวิชาจะแสดงที่นี่เมื่อท่านยืนยันรายชื่อ Lab Boy ส่งให้เจ้าหน้าที่ และเจ้าหน้าที่ยืนยันตารางปฏิบัติงานแล้ว"
+            />
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
               {filtered.map((g) => (

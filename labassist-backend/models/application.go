@@ -95,7 +95,10 @@ type Application struct {
 	CourseEnglishTitle string  `gorm:"-" json:"course_english_title,omitempty"`
 	CourseSection      int     `gorm:"-" json:"course_section,omitempty"`
 	CourseSchedule     string  `gorm:"-" json:"course_schedule,omitempty"`
-	ReviewedByName     string  `gorm:"-" json:"reviewed_by_name,omitempty"`
+	// CourseReportReady: the course's Lab Boy roster is confirmed and staff
+	// have confirmed the work schedule — only then are Lab Boy reports open.
+	CourseReportReady bool   `gorm:"-" json:"course_report_ready"`
+	ReviewedByName    string `gorm:"-" json:"reviewed_by_name,omitempty"`
 
 	// ConfirmedRecordCount is how many of the student's Lab Boy performance
 	// reports have been CONFIRMED by a reviewer. Only the instructor

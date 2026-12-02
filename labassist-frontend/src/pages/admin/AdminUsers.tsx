@@ -13,8 +13,10 @@ import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { EmptyState } from '../../components/ui/EmptyState'
+import { CreateUserModal } from '../../components/admin/CreateUserModal'
 import type { User, UserRole } from '../../types'
 import { isNormalStudentStatus } from '../../utils/studentStatus'
+import { formatThaiDate } from '../../utils/thaiDate'
 
 const ROLE_TABS: { label: string; value: UserRole | '' }[] = [
   { label: 'ทั้งหมด', value: '' },
@@ -24,16 +26,10 @@ const ROLE_TABS: { label: string; value: UserRole | '' }[] = [
   { label: 'Admin', value: 'admin' },
 ]
 
-const ROLE_OPTIONS = [
+const EDIT_ROLE_OPTIONS = [
   { value: 'instructor', label: 'อาจารย์' },
   { value: 'staff',      label: 'เจ้าหน้าที่' },
   { value: 'admin',      label: 'Admin' },
-]
-
-// Student accounts are created by the student's own Google sign-in, so the
-// role is only offered when editing an existing account.
-const EDIT_ROLE_OPTIONS = [
-  ...ROLE_OPTIONS,
   { value: 'student',    label: 'นักศึกษา' },
 ]
 
@@ -42,7 +38,6 @@ export default function AdminUsers() {
   const [showCreate, setShowCreate] = useState(false)
   const [roleFilter, setRoleFilter] = useState<UserRole | ''>('')
   const [search, setSearch] = useState('')
-  const [form, setForm] = useState({ full_name: '', full_name_en: '', role: 'instructor' as UserRole })
 
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [editForm, setEditForm] = useState({ full_name: '', full_name_en: '', role: 'instructor' as UserRole })
@@ -75,14 +70,6 @@ export default function AdminUsers() {
     enabled: !!viewingUser,
   })
 
-  const createMut = useMutation({
-    mutationFn: adminApi.createUser,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-users'] })
-      setShowCreate(false)
-      setForm({ full_name: '', full_name_en: '', role: 'instructor' })
-    },
-  })
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: number; data: typeof editForm }) => adminApi.updateUser(id, data),
     onSuccess: () => {
@@ -111,9 +98,6 @@ export default function AdminUsers() {
     ? (isAxiosError(toggleMut.error) && toggleMut.error.response?.data?.error) || 'ระงับบัญชีไม่สำเร็จ กรุณาลองใหม่'
     : ''
 
-  function set(k: keyof typeof form) {
-    return (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
-  }
   function setEdit(k: keyof typeof editForm) {
     return (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setEditForm(f => ({ ...f, [k]: e.target.value }))
   }
@@ -128,8 +112,18 @@ export default function AdminUsers() {
       key: 'full_name', header: 'ชื่อ',
       render: (u: User) => (
         <div>
-          <div className="cell-title">{u.full_name}</div>
+          <div className="cell-title">{u.display_name || u.full_name}</div>
           {u.full_name_en && <div className="cell-sub">{u.full_name_en}</div>}
+          {u.role === 'student' && (u.student_id || u.phone || u.national_id_masked || u.birth_date) && (
+            <div className="cell-sub">
+              {[
+                u.student_id && `รหัส ${u.student_id}`,
+                u.phone && `โทร ${u.phone}`,
+                u.birth_date && `เกิด ${formatThaiDate(u.birth_date)}`,
+              ].filter(Boolean).join(' · ')}
+            </div>
+          )}
+          {u.role === 'student' && u.national_id_masked && <NationalIDCell user={u} />}
         </div>
       ),
     },
@@ -240,23 +234,7 @@ export default function AdminUsers() {
         <Table label="รายชื่อผู้ใช้งาน" columns={columns as never} data={filteredUsers as never} />
       )}
 
-      <Modal isOpen={showCreate} onClose={() => setShowCreate(false)} title="เพิ่มผู้ใช้ใหม่" size="md">
-        <form onSubmit={(e) => { e.preventDefault(); createMut.mutate(form) }} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <p style={{ fontSize: 13, color: 'var(--ink-500)' }}>
-            กรอกแค่ชื่อ-นามสกุลและบทบาท — อีเมลจะถูกเติมเองภายหลังตอนเจ้าของบัญชีเข้าสู่ระบบ
-          </p>
-          <Input label="ชื่อ-นามสกุล *" value={form.full_name} onChange={set('full_name')} required />
-          <Input label="ชื่อ-นามสกุล (ภาษาอังกฤษ)" value={form.full_name_en} onChange={set('full_name_en')} placeholder="เช่น Somchai Jaidee" />
-          <Select
-            label="บทบาท *" value={form.role} onChange={set('role')}
-            options={ROLE_OPTIONS}
-          />
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-            <Button type="button" variant="ghost" onClick={() => setShowCreate(false)}>ยกเลิก</Button>
-            <Button type="submit" loading={createMut.isPending}>สร้างบัญชี</Button>
-          </div>
-        </form>
-      </Modal>
+      <CreateUserModal isOpen={showCreate} onClose={() => setShowCreate(false)} />
 
       <Modal isOpen={!!editingUser} onClose={() => setEditingUser(null)} title="แก้ไขผู้ใช้" size="md">
         <form
@@ -362,6 +340,31 @@ export default function AdminUsers() {
           </div>
         )}
       </Modal>
+    </div>
+  )
+}
+
+/** Masked national ID with an admin-only button that fetches the full number. */
+function NationalIDCell({ user }: { user: User }) {
+  const [shown, setShown] = useState(false)
+  const { data, isFetching, isError } = useQuery({
+    queryKey: ['admin-personal-data', user.id],
+    queryFn: () => adminApi.studentPersonalData(user.id),
+    enabled: shown,
+    staleTime: 0,
+    gcTime: 0,
+  })
+  return (
+    <div className="cell-sub" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <span>บัตร ปชช. {shown && data ? data.national_id : user.national_id_masked}</span>
+      <button
+        type="button"
+        onClick={() => setShown((v) => !v)}
+        style={{ border: 'none', background: 'none', padding: 0, color: 'var(--primary)', cursor: 'pointer', fontSize: 12 }}
+      >
+        {shown ? 'ซ่อน' : isFetching ? 'กำลังโหลด…' : 'แสดงเลขเต็ม'}
+      </button>
+      {shown && isError && <span style={{ color: 'var(--red)' }}>เปิดไม่ได้</span>}
     </div>
   )
 }

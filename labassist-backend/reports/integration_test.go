@@ -76,12 +76,25 @@ func TestReportWorkflowEndToEnd(t *testing.T) {
 	_, tokStaff := mkUser("Staff", models.RoleStaff)
 	_, tokAdmin := mkUser("Admin", models.RoleAdmin)
 
+	// Reports are open only once the roster and the work schedule are both
+	// confirmed; test courses start that way unless a test says otherwise.
+	setReportReady := func(c models.Course, ready bool) {
+		var at any
+		if ready {
+			at = time.Now()
+		}
+		if err := database.DB.Exec("UPDATE postings SET lab_boy_roster_confirmed_at = ?, lab_boy_schedule_confirmed = ? WHERE course_id = ? AND is_active = 1",
+			at, ready, c.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	mkCourse := func(owner models.User, n int) models.Course {
 		c := database.CreateCourse(models.Course{Code: fmt.Sprintf("T%d%s", n, code[len(code)-6:]), Title: "Report test " + sfx, Section: n,
 			Status: models.StatusOpen, LabBoySlots: 3, Semester: "1", AcademicYear: 2569})
 		if err := database.DB.Create(&models.CourseInstructor{CourseID: c.ID, InstructorID: owner.ID, Source: models.CourseInstructorImported}).Error; err != nil {
 			t.Fatal(err)
 		}
+		setReportReady(c, true)
 		return c
 	}
 	courseX := mkCourse(instA, 1)
@@ -398,6 +411,48 @@ func TestReportWorkflowEndToEnd(t *testing.T) {
 		expect(t, call("GET", "/instructor/reports?category=BAD", tokA, nil), http.StatusBadRequest)
 	})
 
+	t.Run("no reports until the roster and work schedule are confirmed", func(t *testing.T) {
+		courseNR := mkCourse(instA, 4)
+		nr1, tokNR1 := mkUser("NotReadyC", models.RoleStudent)
+		nr2, _ := mkUser("NotReadyD", models.RoleStudent)
+		mkApp(nr1, courseNR, true)
+		appNR2 := mkApp(nr2, courseNR, true)
+		expect(t, call("PUT", fmt.Sprintf("/instructor/courses/%d/peer-reports", courseNR.ID), tokA, map[string]any{"enabled": true}), http.StatusOK)
+
+		check := func(rosterOnly bool) {
+			t.Helper()
+			setReportReady(courseNR, false)
+			if rosterOnly { // roster confirmed, schedule not yet
+				database.DB.Exec("UPDATE postings SET lab_boy_roster_confirmed_at = NOW() WHERE course_id = ? AND is_active = 1", courseNR.ID)
+			}
+			expect(t, call("POST", "/instructor/reports", tokA, input(appNR2.ID, daysAgo(1), "ABSENCE")), http.StatusForbidden)
+			expect(t, call("POST", "/student/reports", tokNR1, input(appNR2.ID, daysAgo(1), "ABSENCE")), http.StatusForbidden)
+			elig := expect(t, call("GET", fmt.Sprintf("/student/courses/%d/report-eligibility", courseNR.ID), tokNR1, nil), http.StatusOK)
+			if elig.body["allowed"] != false || elig.body["course_ready"] != false {
+				t.Fatalf("eligibility before ready = %s", elig.raw)
+			}
+			// The instructor's switch keeps its own value meanwhile.
+			if v := expect(t, call("GET", fmt.Sprintf("/instructor/courses/%d/peer-reports", courseNR.ID), tokA, nil), http.StatusOK); v.body["allowed"] != true {
+				t.Fatalf("switch view = %s", v.raw)
+			}
+		}
+		check(false)
+		check(true)
+
+		// The student's application says whether the course is ready.
+		mine := expect(t, call("GET", "/student/applications", tokNR1, nil), http.StatusOK)
+		if !strings.Contains(string(mine.raw), `"course_report_ready":false`) {
+			t.Fatalf("applications = %s", mine.raw)
+		}
+
+		setReportReady(courseNR, true)
+		expect(t, call("POST", "/instructor/reports", tokA, input(appNR2.ID, daysAgo(1), "ABSENCE")), http.StatusCreated)
+		mine = expect(t, call("GET", "/student/applications", tokNR1, nil), http.StatusOK)
+		if !strings.Contains(string(mine.raw), `"course_report_ready":true`) {
+			t.Fatalf("applications after ready = %s", mine.raw)
+		}
+	})
+
 	t.Run("student report waits for the course instructor to confirm or reject", func(t *testing.T) {
 		stu3, tokS3 := mkUser("Student3", models.RoleStudent)
 		app3X := mkApp(stu3, courseX, true)
@@ -428,23 +483,77 @@ func TestReportWorkflowEndToEnd(t *testing.T) {
 		expect(t, call("POST", "/student/reports", tokS3, input(app3X.ID, daysAgo(40), "ABSENCE")), http.StatusBadRequest)
 		expect(t, call("POST", "/student/reports", tokS3, input(app1Y.ID, daysAgo(40), "ABSENCE")), http.StatusBadRequest)
 
-		// Fewer than 6 accepted Lab Boys (S1, S3 + 3 more = 5): students may
-		// not report each other.
-		for _, n := range []string{"Peer4", "Peer5", "Peer6"} {
+		// Student reports are closed until the course instructor opens them,
+		// whatever the group size.
+		for _, n := range []string{"Peer4", "Peer5", "Peer6", "Peer7"} {
 			accept(n)
 		}
-		elig := expect(t, call("GET", fmt.Sprintf("/student/courses/%d/report-eligibility", courseX.ID), tokS3, nil), http.StatusOK)
-		if elig.body["allowed"] != false || elig.body["accepted_count"] != float64(5) {
-			t.Fatalf("eligibility with 5 = %s", elig.raw)
+		eligPath := fmt.Sprintf("/student/courses/%d/report-eligibility", courseX.ID)
+		setPath := fmt.Sprintf("/instructor/courses/%d/peer-reports", courseX.ID)
+		elig := expect(t, call("GET", eligPath, tokS3, nil), http.StatusOK)
+		if elig.body["allowed"] != false || elig.body["accepted_count"] != float64(6) || elig.body["small_group"] != false {
+			t.Fatalf("eligibility before opening = %s", elig.raw)
 		}
 		expect(t, call("POST", "/student/reports", tokS3, input(app1X.ID, daysAgo(40), "ABSENCE")), http.StatusForbidden)
-		accept("Peer7") // 6 — allowed from here on
-		elig = expect(t, call("GET", fmt.Sprintf("/student/courses/%d/report-eligibility", courseX.ID), tokS3, nil), http.StatusOK)
+
+		// Only that course's instructor may open it — not another
+		// instructor, not admin, not a student.
+		on, off := map[string]any{"enabled": true}, map[string]any{"enabled": false}
+		expect(t, call("PUT", setPath, tokB, on), http.StatusForbidden)
+		expect(t, call("PUT", setPath, tokAdmin, on), http.StatusForbidden)
+		expect(t, call("PUT", setPath, tokS3, on), http.StatusForbidden)
+		expect(t, call("PUT", setPath, tokA, map[string]any{}), http.StatusBadRequest)
+		got := expect(t, call("PUT", setPath, tokA, on), http.StatusOK)
+		if got.body["allowed"] != true || got.body["updated_by_name"] == "" {
+			t.Fatalf("enable = %s", got.raw)
+		}
+		var audits int64
+		database.DB.Model(&models.StaffAuditLog{}).Where("entity_type = ? AND entity_id = ? AND action = ?", "course_peer_report_setting", courseX.ID, "enable_peer_reports").Count(&audits)
+		if audits != 1 {
+			t.Fatalf("enable audit rows = %d", audits)
+		}
+		elig = expect(t, call("GET", eligPath, tokS3, nil), http.StatusOK)
 		if elig.body["allowed"] != true {
-			t.Fatalf("eligibility with 6 = %s", elig.raw)
+			t.Fatalf("eligibility after opening = %s", elig.raw)
 		}
 
-		got := expect(t, call("POST", "/student/reports", tokS3, input(app1X.ID, daysAgo(40), "ABSENCE")), http.StatusCreated)
+		// A small group is warned, not blocked.
+		courseSmall := mkCourse(instA, 3)
+		small1, tokSmall1 := mkUser("SmallA", models.RoleStudent)
+		small2, _ := mkUser("SmallB", models.RoleStudent)
+		mkApp(small1, courseSmall, true)
+		appSmall2 := mkApp(small2, courseSmall, true)
+		smallSet := fmt.Sprintf("/instructor/courses/%d/peer-reports", courseSmall.ID)
+		view := expect(t, call("GET", smallSet, tokA, nil), http.StatusOK)
+		if view.body["allowed"] != false || view.body["small_group"] != true || view.body["warning"] == nil {
+			t.Fatalf("small course view = %s", view.raw)
+		}
+		// The posting form turns it on through the course update; admin may
+		// edit the posting but not this switch.
+		coursePath := fmt.Sprintf("/instructor/courses/%d", courseSmall.ID)
+		expect(t, call("PUT", coursePath, tokAdmin, map[string]any{"peer_reports_enabled": true}), http.StatusForbidden)
+		expect(t, call("PUT", coursePath, tokA, map[string]any{"peer_reports_enabled": true}), http.StatusOK)
+		expect(t, call("PUT", coursePath, tokA, map[string]any{"peer_reports_enabled": true}), http.StatusOK) // unchanged: no new audit row
+		var smallAudits int64
+		database.DB.Model(&models.StaffAuditLog{}).Where("entity_type = ? AND entity_id = ?", "course_peer_report_setting", courseSmall.ID).Count(&smallAudits)
+		if smallAudits != 1 {
+			t.Fatalf("audit rows after enable + identical re-save = %d", smallAudits)
+		}
+		if v := expect(t, call("GET", smallSet, tokA, nil), http.StatusOK); v.body["allowed"] != true {
+			t.Fatalf("course update did not enable: %s", v.raw)
+		}
+		smallReport := expect(t, call("POST", "/student/reports", tokSmall1, input(appSmall2.ID, daysAgo(2), "ABSENCE")), http.StatusCreated)
+		// Closing it stops new reports but leaves the sent one reviewable.
+		expect(t, call("PUT", smallSet, tokA, off), http.StatusOK)
+		database.DB.Exec("UPDATE labboy_reports SET created_at = created_at - INTERVAL 1 DAY WHERE reporter_id = ?", small1.ID)
+		expect(t, call("POST", "/student/reports", tokSmall1, input(appSmall2.ID, daysAgo(3), "LATE_NOTICE")), http.StatusForbidden)
+		smallID := uint(smallReport.body["id"].(float64))
+		if s := status(t, smallID); s != models.ReportSubmitted {
+			t.Fatalf("closing reports changed a waiting report to %s", s)
+		}
+		expect(t, call("POST", fmt.Sprintf("/reports/%d/actions", smallID), tokA, map[string]any{"action": "not_substantiated", "reason": "ตรวจสอบแล้วไม่พบเหตุการณ์ตามที่รายงาน"}), http.StatusOK)
+
+		got = expect(t, call("POST", "/student/reports", tokS3, input(app1X.ID, daysAgo(40), "ABSENCE")), http.StatusCreated)
 		rejectID := uint(got.body["id"].(float64))
 		// One report per day, answered as such (not a server error).
 		expect(t, call("POST", "/student/reports", tokS3, input(app1X.ID, daysAgo(43), "ABSENCE")), http.StatusTooManyRequests)

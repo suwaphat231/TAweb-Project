@@ -72,6 +72,12 @@ type User struct {
 	Year      *int8    `json:"year,omitempty"`
 	// Phone is the student's contact number, digits only.
 	Phone     *string   `gorm:"size:20" json:"phone,omitempty"`
+	// NationalIDEnc and BirthDateEnc hold the student's national ID and
+	// birth date (YYYY-MM-DD) entered by an admin, AES-256-GCM encrypted by
+	// package piicrypto. Never serialized: only the admin user list shows
+	// them, the ID masked to its last three digits.
+	NationalIDEnc *string `gorm:"type:text" json:"-"`
+	BirthDateEnc  *string `gorm:"type:text" json:"-"`
 	IsActive  bool      `gorm:"default:true" json:"is_active"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

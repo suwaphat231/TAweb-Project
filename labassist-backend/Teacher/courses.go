@@ -124,6 +124,10 @@ type UpdateCourseRequest struct {
 	Section           *int                 `json:"section,omitempty" example:"1"`
 	Schedule          *string              `json:"schedule,omitempty" example:"จ,พ,ศ 09:00-12:00"`
 	RequireGradeProof *bool                `json:"require_grade_proof,omitempty" example:"false"`
+	// PeerReportsEnabled: the course instructor's switch for letting this
+	// course row's Lab Boys report each other (off by default). Only the
+	// course's own instructors may set it; admin is refused.
+	PeerReportsEnabled *bool `json:"peer_reports_enabled,omitempty" example:"false"`
 }
 
 // AddSectionRequest is the request body for adding another section/time slot
@@ -452,6 +456,11 @@ func (h *Handler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot open a course whose deadline has already passed"})
 		return
 	}
+	actorID, _ := c.Get("user_id")
+	if body.PeerReportsEnabled != nil && !database.InstructorOwnsCourse(course, actorID.(uint), "", false) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "เปิด/ปิดการรายงานโดยนักศึกษาได้เฉพาะอาจารย์ผู้สอนของรายวิชานี้"})
+		return
+	}
 
 	updated, saved := database.UpdateCourse(uint(id), func(cs *models.Course) {
 		if body.Code != nil {
@@ -497,6 +506,19 @@ func (h *Handler) Update(c *gin.Context) {
 	if !saved {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save course"})
 		return
+	}
+	if body.PeerReportsEnabled != nil {
+		// Only write (and audit) an actual change, so re-saving the posting
+		// form does not add a log row each time.
+		cur, err := database.PeerReportSetting(uint(id))
+		if err == nil && cur.Enabled != *body.PeerReportsEnabled {
+			_, err = database.SetPeerReportsEnabled(uint(id), *body.PeerReportsEnabled, actorID.(uint))
+		}
+		if err != nil {
+			log.Printf("set peer reports for course %d: %v", id, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "บันทึกประกาศแล้ว แต่บันทึกการตั้งค่าการรายงานไม่สำเร็จ กรุณาลองใหม่"})
+			return
+		}
 	}
 	c.JSON(http.StatusOK, updated)
 }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { adminApi } from '../../services/api'
 import { Button } from '../ui/Button'
@@ -181,7 +182,7 @@ export function HolidayOverview() {
               <button type="button" aria-label="เดือนถัดไป" onClick={() => go(1)}><Chevron dir="right" /></button>
             </div>
           </header>
-          <MiniMonth year={year} month={cursor.m} byDay={byDay} eventByDay={eventByDay} todayKey={todayKey} selected={selected} onPick={pick} />
+          <MiniMonth year={year} month={cursor.m} byDay={byDay} termByDay={termByDay} eventByDay={eventByDay} todayKey={todayKey} selected={selected} onPick={pick} />
         </section>
 
         <section className="cmd-card" aria-label="ภาคการศึกษา">
@@ -310,9 +311,10 @@ export function HolidayOverview() {
   )
 }
 
-function MiniMonth({ year, month, byDay, eventByDay, todayKey, selected, onPick }: {
-  year: number; month: number; byDay: Map<string, CalendarDate[]>; eventByDay: Map<string, AcademicEvent[]>; todayKey: string; selected: string | null; onPick: (key: string) => void
+function MiniMonth({ year, month, byDay, termByDay, eventByDay, todayKey, selected, onPick }: {
+  year: number; month: number; byDay: Map<string, CalendarDate[]>; termByDay: Map<string, TermDay[]>; eventByDay: Map<string, AcademicEvent[]>; todayKey: string; selected: string | null; onPick: (key: string) => void
 }) {
+  const { hover, bind } = useDayHover()
   const lead = new Date(year, month, 1).getDay()
   const days = new Date(year, month + 1, 0).getDate()
   const cells: (number | null)[] = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => i + 1)]
@@ -327,12 +329,17 @@ function MiniMonth({ year, month, byDay, eventByDay, todayKey, selected, onPick 
         const cls = ['cmd-mini-day', (hs || evs) && 'has', key === selected && 'sel', key === todayKey && 'today'].filter(Boolean).join(' ')
         return (
           <button key={key} type="button" role="gridcell" className={cls} onClick={() => onPick(key)}
+            {...bind(key, !!(hs || evs || termByDay.get(key)))}
             aria-label={hs || evs ? `${d} ${MONTHS[month]}: ${[...(hs ?? []), ...(evs ?? [])].map((h) => h.name).join(', ')}` : `${d} ${MONTHS[month]}`}>
             {d}
             {(hs || evs) && <i className={`cmd-dot ${hs ? toneOf(hs[0]) : 'ev'}`} aria-hidden="true" />}
           </button>
         )
       })}
+      {hover && (
+        <DayPopover anchor={hover.el} date={hover.key}
+          rows={byDay.get(hover.key) ?? []} termDays={termByDay.get(hover.key) ?? []} events={eventByDay.get(hover.key) ?? []} />
+      )}
     </div>
   )
 }
@@ -344,6 +351,7 @@ function MonthBoard({ year, month, byDay, termByDay, eventByDay, todayKey, selec
   const lead = new Date(year, month, 1).getDay()
   const days = new Date(year, month + 1, 0).getDate()
   const cells: (number | null)[] = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => i + 1)]
+  const { hover, bind } = useDayHover()
   const todayCol = todayKey.startsWith(`${year}-${String(month + 1).padStart(2, '0')}-`)
     ? new Date(`${todayKey}T00:00:00`).getDay() : -1
   return (
@@ -358,7 +366,8 @@ function MonthBoard({ year, month, byDay, termByDay, eventByDay, todayKey, selec
         const col = (lead + d - 1) % 7
         const cls = ['cmd-cell', (col === 0 || col === 6) && 'weekend', key === todayKey && 'today', key === selected && 'sel'].filter(Boolean).join(' ')
         return (
-          <div key={key} className={cls} role="gridcell">
+          <div key={key} className={cls} role="gridcell"
+            {...bind(key, hs.length > 0 || !!termByDay.get(key) || !!eventByDay.get(key))}>
             <span className="cmd-cell-num">{d}</span>
             {(termByDay.get(key) ?? []).map((t) => (
               <button key={`${t.semester}${t.kind}`} type="button" className="cmd-ev term" aria-label={`${termDayLabel(t)} ${d} ${MONTHS[month]}`}
@@ -381,7 +390,80 @@ function MonthBoard({ year, month, byDay, termByDay, eventByDay, todayKey, selec
           </div>
         )
       })}
+      {hover && (
+        <DayPopover anchor={hover.el} date={hover.key}
+          rows={byDay.get(hover.key) ?? []} termDays={termByDay.get(hover.key) ?? []} events={eventByDay.get(hover.key) ?? []} />
+      )}
     </div>
+  )
+}
+
+/**
+ * Hover / keyboard-focus tracking for a calendar day. Only days that have
+ * something on them open a popover; leaving the day (or tabbing out) closes it.
+ */
+function useDayHover() {
+  const [hover, setHover] = useState<{ key: string; el: HTMLElement } | null>(null)
+  const bind = (key: string, active: boolean) => active ? {
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => setHover({ key, el: e.currentTarget }),
+    onMouseLeave: () => setHover(null),
+    onFocus: (e: React.FocusEvent<HTMLElement>) => setHover({ key, el: e.currentTarget }),
+    onBlur: (e: React.FocusEvent<HTMLElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(null)
+    },
+  } : {}
+  return { hover, bind }
+}
+
+/**
+ * Popover with the full names of everything on one day, placed below the
+ * hovered day (above it when there is no room). Rendered into <body> so the
+ * calendar card's overflow cannot clip it.
+ */
+function DayPopover({ anchor, date, rows, termDays, events }: {
+  anchor: HTMLElement; date: string; rows: CalendarDate[]; termDays: TermDay[]; events: AcademicEvent[]
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  useLayoutEffect(() => {
+    const pop = ref.current
+    if (!pop) return
+    const a = anchor.getBoundingClientRect()
+    const p = pop.getBoundingClientRect()
+    const gap = 8
+    const top = a.bottom + gap + p.height <= window.innerHeight ? a.bottom + gap : Math.max(gap, a.top - gap - p.height)
+    const left = Math.min(Math.max(gap, a.left + a.width / 2 - p.width / 2), window.innerWidth - p.width - gap)
+    setPos({ top, left })
+  }, [anchor, date])
+
+  const d = new Date(`${date}T00:00:00`)
+  return createPortal(
+    <div ref={ref} className="cmd-pop" role="tooltip" aria-hidden="true"
+      style={{ top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? 'visible' : 'hidden' }}>
+      <div className="cmd-pop-date">วัน{DOW_FULL[d.getDay()]}ที่ {d.getDate()} {MONTHS[d.getMonth()]} {d.getFullYear() + 543}</div>
+      {termDays.map((t) => (
+        <div key={`${t.semester}${t.kind}`} className="cmd-pop-item">
+          <i className="cmd-pop-bar term" />
+          <div><div className="cmd-pop-name">{termDayLabel(t)}</div><div className="cmd-pop-tag">ปฏิทินการศึกษา</div></div>
+        </div>
+      ))}
+      {events.map((e) => (
+        <div key={`e${e.id}`} className="cmd-pop-item">
+          <i className={`cmd-pop-bar event ${e.category}`} />
+          <div><div className="cmd-pop-name">{e.name}</div><div className="cmd-pop-tag">{EVENT_TAG[e.category]}</div></div>
+        </div>
+      ))}
+      {rows.map((h) => {
+        const t = toneOf(h)
+        return (
+          <div key={h.id} className="cmd-pop-item">
+            <i className={`cmd-pop-bar ${t}`} />
+            <div><div className="cmd-pop-name">{h.name}</div><div className="cmd-pop-tag">{TONE_LABEL[t]}</div></div>
+          </div>
+        )
+      })}
+    </div>,
+    document.body,
   )
 }
 

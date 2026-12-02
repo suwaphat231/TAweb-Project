@@ -13,7 +13,7 @@ import type {
   ScheduleGroupMonth, AddGroupMonthPayload, MonthOccurrenceSummary,
   GroupMonthPlan, AddGroupMonthOccurrencePayload, PatchOccurrencePayload, HiringNoticePlanSnapshot,
   LabBoyReport, ReportDetail, ReportPage, ReportListParams, ReportInput, ReportAction, ReportEvidence,
-  StudentRecord, PeerReportEligibility,
+  StudentRecord, PeerReportEligibility, PeerReportSetting,
   ConfirmedRecord, DocumentWorkflowResponse, CreateWorkflowStepPayload, DocType,
   CalendarImportEntry, CalendarImportResponse, SkippedCourse,
   CourseEditRequest, CourseEditRequestPayload, CourseEditRequestStatus,
@@ -210,6 +210,9 @@ export const adminAPI = {
     api.put<User>(`/admin/users/${id}/status`, { is_active }).then((r) => r.data),
   deleteUser: (id: number) => api.delete(`/admin/users/${id}`).then(() => undefined),
   userCourses: (id: number) => api.get<Course[]>(`/admin/users/${id}/courses`).then((r) => r.data),
+  /** Full national ID and birth date of a student — admin only, decrypted on request. */
+  studentPersonalData: (id: number) =>
+    api.get<{ national_id: string; birth_date: string }>(`/admin/users/${id}/personal-data`).then((r) => r.data),
   studentRegCard: (id: number) =>
     api.get(`/admin/users/${id}/student-info/file`, { responseType: 'blob' }).then((r) => r.data as Blob),
   // For courses an instructor asked for, or that just aren't in the Excel
@@ -563,9 +566,14 @@ export const reportsApi = {
   studentMine: (params?: ReportListParams) =>
     api.get<ReportPage>('/student/reports', { params: cleanParams(params) }).then((r) => r.data),
   studentCreate: (data: ReportInput) => api.post<LabBoyReport>('/student/reports', data).then((r) => r.data),
-  /** Whether students of a course may report each other (needs 6+ accepted Lab Boys). */
+  /** Whether students of a course may report each other (opened by the course instructor). */
   reportEligibility: (courseId: number) =>
     api.get<PeerReportEligibility>(`/student/courses/${courseId}/report-eligibility`).then((r) => r.data),
+  /** The course instructor's switch for student reports in one course row. */
+  peerReportSetting: (courseId: number) =>
+    api.get<PeerReportSetting>(`/instructor/courses/${courseId}/peer-reports`).then((r) => r.data),
+  setPeerReportSetting: (courseId: number, enabled: boolean) =>
+    api.put<PeerReportSetting>(`/instructor/courses/${courseId}/peer-reports`, { enabled }).then((r) => r.data),
   /** Records that took effect against me, without who filed them. */
   studentRecords: () => api.get<StudentRecord[]>('/student/reports/about-me').then((r) => r.data),
   /** My one appeal against a record, with optional evidence files. */

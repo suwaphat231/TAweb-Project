@@ -43,6 +43,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-labassist123}
       DB_NAME: ${DB_NAME:-labassist}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to a generated random secret of at least 32 bytes}
+      # AES-256 key (base64 of 32 bytes) for students' national ID / birth date.
+      # Unset = admins cannot save those fields. Changing it makes stored values unreadable.
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
       DEV_LOGIN: ${DEV_LOGIN:-true}
       RESET_DB_ON_START: ${RESET_DB_ON_START:-false}

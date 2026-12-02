@@ -223,7 +223,12 @@ export default function InstructorHome() {
       setDeleteTarget(null)
       showToast('ลบประกาศเรียบร้อยแล้ว — วิชานี้ยังเลือกเปิดรับสมัครใหม่ได้อีกภายหลัง', 'success')
     },
-    onError: () => showToast('ไม่สามารถลบประกาศได้ กรุณาลองใหม่', 'error'),
+    // Show the server's reason (e.g. the roster is already confirmed), and
+    // refresh — some sections may have been deleted before one was refused.
+    onError: (err) => {
+      qc.invalidateQueries({ queryKey: ['instructor-courses'] })
+      showToast(errorDetail(err, 'ไม่สามารถลบประกาศได้ กรุณาลองใหม่'), 'error')
+    },
   })
 
   // Closing applications takes the section straight to "closed" — students
@@ -297,12 +302,12 @@ export default function InstructorHome() {
     } else if (editIds.length > 1) {
       // Several times share these posting settings; leave each row's own
       // section/schedule alone.
-      const { labboy_slots, status, deadline, description, requirements, require_grade_proof } = data
-      updateMut.mutate({ ids: editIds, data: { labboy_slots, status, deadline, description, requirements, require_grade_proof } })
+      const { labboy_slots, status, deadline, description, requirements, require_grade_proof, peer_reports_enabled } = data
+      updateMut.mutate({ ids: editIds, data: { labboy_slots, status, deadline, description, requirements, require_grade_proof, peer_reports_enabled } })
     } else {
       if (sectionIds.length === 0) return
-      const { labboy_slots, auto_labboy_slots, status, deadline, description, requirements, require_grade_proof } = data
-      openSectionsMut.mutate({ ids: sectionIds, data: { labboy_slots, auto_labboy_slots, status, deadline, description, requirements, require_grade_proof } })
+      const { labboy_slots, auto_labboy_slots, status, deadline, description, requirements, require_grade_proof, peer_reports_enabled } = data
+      openSectionsMut.mutate({ ids: sectionIds, data: { labboy_slots, auto_labboy_slots, status, deadline, description, requirements, require_grade_proof, peer_reports_enabled } })
     }
   }
 
@@ -349,11 +354,15 @@ export default function InstructorHome() {
   }, [activePostings, archivedPostings, showArchived, search])
 
   const { tasks } = useInstructorTasks()
-  const deleteApplicants = deleteTarget?.sections.reduce((n, x) => n + (x.applicant_count ?? 0), 0) ?? 0
+  // A section whose roster is confirmed cannot be deleted by the instructor.
+  const deleteLocked = deleteTarget?.sections.find((s) => !!s.labboy_roster_confirmed_at) ?? null
+  const deleteApplicants =deleteTarget?.sections.reduce((n, x) => n + (x.applicant_count ?? 0), 0) ?? 0
 
   const openCount = activePostings.filter((p) => p.course.status === 'open' || p.course.status === 'closing_soon').length
   const totalApplied = activePostings.reduce((s, p) => s + p.applied, 0)
   const totalAccepted = activePostings.reduce((s, p) => s + p.accepted, 0)
+  const totalSlots = activePostings.reduce((s, p) => s + p.slots, 0)
+  const totalPending = activePostings.reduce((s, p) => s + p.pending, 0)
 
   // A link to the removed detail page: say so, and point at the row that
   // still manages that posting when the key is still valid.
@@ -399,29 +408,38 @@ export default function InstructorHome() {
       )}
 
       {isLoading ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(200px,1fr))', gap: 16, marginBottom: 24 }}>
+        <div className="ih-stats">
           {[1, 2, 3, 4].map(i => <Skeleton key={i} height={88} borderRadius={12} />)}
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(200px,1fr))', gap: 16, marginBottom: 24 }}>
-          <StatCard label="ประกาศของฉัน" value={activePostings.length} icon={<Icon name="file" size={22} />} iconColor="var(--primary)" />
-          <StatCard label="เปิดรับอยู่" value={openCount} icon={<Icon name="clock" size={22} />} iconColor="var(--green)" />
-          <StatCard label="รวมผู้สมัคร" value={totalApplied} icon={<Icon name="users" size={22} />} iconColor="var(--accent)" />
-          <StatCard label="คัดเลือกแล้ว" value={totalAccepted} icon={<Icon name="check" size={22} />} iconColor="var(--amber)" />
+        <div className="ih-stats">
+          <StatCard label="ประกาศของฉัน" value={activePostings.length} icon={<Icon name="file" size={22} />} iconColor="var(--primary)"
+            hint={archivedPostings.length > 0 ? `ในคลังอีก ${archivedPostings.length} ประกาศ` : 'ไม่รวมประกาศในคลัง'} />
+          <StatCard label="เปิดรับอยู่" value={openCount} icon={<Icon name="clock" size={22} />} iconColor="var(--green)"
+            hint={openCount > 0 ? 'นักศึกษายังสมัครได้' : 'ไม่มีประกาศที่เปิดรับ'} />
+          <StatCard label="รวมผู้สมัคร" value={totalApplied} icon={<Icon name="users" size={22} />} iconColor="var(--accent)"
+            hint={totalPending > 0
+              ? <span style={{ color: 'var(--amber-ink)', fontWeight: 600 }}>รอคัดเลือก {totalPending} คน</span>
+              : 'ไม่มีผู้สมัครรอคัดเลือก'} />
+          <StatCard label="คัดเลือกแล้ว" value={totalAccepted} icon={<Icon name="check" size={22} />} iconColor="var(--amber)"
+            hint={totalSlots > 0 ? `จาก ${totalSlots} ที่นั่ง` : undefined} />
         </div>
       )}
 
       {!isLoading && !showArchived && tasks.length > 0 && (
-          <Card className="task-card" style={{ padding: '14px 20px', marginBottom: 20 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--amber-ink)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span className="task-card-icon"><Icon name="alert" size={15} /></span> งานที่ต้องทำ ({tasks.length})
+          <Card className="task-card" style={{ padding: 0, marginBottom: 20 }}>
+            <div className="task-card-head">
+              <span className="task-card-icon"><Icon name="alert" size={15} /></span>
+              <span>งานที่ต้องทำ</span>
+              <span className="task-card-count">{tasks.length}</span>
             </div>
-            <div style={{ marginTop: 4 }}>
+            <div>
               {tasks.map((t) => (
                 <div key={t.key} className="task-row">
-                  <div style={{ minWidth: 0, fontSize: 13, color: 'var(--ink-800)' }}>
-                    <strong>{t.code}</strong> {t.title}
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                  <div style={{ minWidth: 0, fontSize: 13.5, color: 'var(--ink-600)', lineHeight: 1.5 }}>
+                    <span className="task-row-code">{t.code}</span>{' '}
+                    <span style={{ color: 'var(--ink-900)', fontWeight: 600 }}>{t.title}</span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                       {t.deadline && <span className={`deadline-chip is-${t.deadline.tone}`}>{t.deadline.label}</span>}
                       {t.pending > 0 && <span className="deadline-chip is-soon">มีผู้สมัครรอคัดเลือก {t.pending} คน</span>}
                     </div>
@@ -522,9 +540,15 @@ export default function InstructorHome() {
                           </div>
                           <div className="posting-title">{displayCourseTitle(c.title, c.english_title)}</div>
                           {groupSectionsByTime(p.sections).filter((o) => o.schedule).map((o) => (
-                            <div key={o.key} style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2, whiteSpace: 'pre-line' }}>{formatSchedule(o.schedule)}</div>
+                            <div key={o.key} className="posting-meta">
+                              <Icon name="clock" size={13} />
+                              <span style={{ whiteSpace: 'pre-line' }}>{formatSchedule(o.schedule)}</span>
+                            </div>
                           ))}
-                          <div style={{ fontSize: 12, color: 'var(--ink-400)', marginTop: 2 }}>ภาคเรียนที่ {c.semester}</div>
+                          <div className="posting-meta">
+                            <Icon name="calendar" size={13} />
+                            <span>ภาคเรียนที่ {c.semester}/{c.academic_year}</span>
+                          </div>
                         </td>
                         <td data-label="ปิดรับสมัคร">
                           {deadline ? (
@@ -539,8 +563,9 @@ export default function InstructorHome() {
                           )}
                         </td>
                         <td data-label="ความคืบหน้า" style={{ minWidth: 170 }}>
-                          <div style={{ fontSize: 13, color: 'var(--ink-800)' }}>
-                            รับ <strong>{p.slots}</strong> · สมัคร <strong>{p.applied}</strong> · คัดเลือก <strong>{p.accepted}</strong>
+                          <div className="progress-head">
+                            <span className="progress-num">{p.accepted}<span>/{p.slots}</span></span>
+                            <span>คัดเลือกแล้ว</span>
                           </div>
                           <div
                             className="progress-track" role="progressbar"
@@ -549,9 +574,10 @@ export default function InstructorHome() {
                           >
                             <div className={`progress-fill${pct >= 100 ? ' is-full' : ''}`} style={{ width: `${pct}%` }} />
                           </div>
-                          {p.pending > 0 && !archived && (
-                            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--amber-ink)', marginTop: 4 }}>รอคัดเลือก {p.pending} คน</div>
-                          )}
+                          <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 6 }}>
+                            ผู้สมัคร {p.applied} คน
+                            {p.pending > 0 && !archived && <span style={{ fontWeight: 600, color: 'var(--amber-ink)' }}> · รอคัดเลือก {p.pending}</span>}
+                          </div>
                         </td>
                         <td data-label="สถานะ"><StatusBadge value={c.status} /></td>
                         <td>
@@ -586,33 +612,33 @@ export default function InstructorHome() {
                                     >
                                       เปิดรับสมัคร
                                     </Button>
-                                    <Button
-                                      size="sm" variant="outline"
-                                      title="เก็บประกาศเข้าคลัง (กู้คืนได้)" aria-label={`เก็บประกาศ ${c.code} เข้าคลัง`}
+                                    <button
+                                      type="button" className="ih-icon-btn"
+                                      title="เก็บเข้าคลัง (กู้คืนได้)" aria-label={`เก็บประกาศ ${c.code} เข้าคลัง`}
                                       onClick={() => setArchiveTarget(p)}
                                     >
-                                      <ArchiveIcon /> <span style={{ marginLeft: 5 }}>เก็บเข้าคลัง</span>
-                                    </Button>
+                                      <ArchiveIcon />
+                                    </button>
                                   </>
                                 ) : (
-                                  <Button
-                                    size="sm" variant="outline" title="ปิดรับสมัคร — นักศึกษาจะสมัครไม่ได้อีก" aria-label={`ปิดรับสมัคร ${c.code}`}
-                                    style={{ color: 'var(--amber)', borderColor: 'var(--amber)' }}
+                                  <button
+                                    type="button" className="ih-icon-btn is-warn"
+                                    title="ปิดรับสมัคร — นักศึกษาจะสมัครไม่ได้อีก" aria-label={`ปิดรับสมัคร ${c.code}`}
                                     disabled={openIds.length === 0}
                                     onClick={() => setCloseTarget(p)}
                                   >
-                                    <CloseIcon /> <span style={{ marginLeft: 5 }}>ปิดรับ</span>
-                                  </Button>
+                                    <CloseIcon />
+                                  </button>
                                 )}
                               </>
                             )}
-                            <Button
-                              size="sm" variant="outline" title="ลบประกาศ (ต้องยืนยันก่อน)" aria-label={`ลบประกาศ ${c.code}`}
-                              style={{ color: 'var(--red)', borderColor: 'var(--red)' }}
+                            <button
+                              type="button" className="ih-icon-btn is-danger"
+                              title="ลบประกาศ (ต้องยืนยันก่อน)" aria-label={`ลบประกาศ ${c.code}`}
                               onClick={() => setDeleteTarget(p)}
                             >
-                              <DeleteIcon /> <span style={{ marginLeft: 5 }}>ลบ</span>
-                            </Button>
+                              <DeleteIcon />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -671,6 +697,26 @@ export default function InstructorHome() {
         title="ลบประกาศ"
         size="sm"
       >
+        {deleteLocked ? (
+          // The server refuses to delete a posting whose Lab Boy roster is
+          // confirmed (staff already work from it), so say so up front.
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div role="note" style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 14, lineHeight: 1.6, color: 'var(--amber-ink)', background: 'var(--amber-bg)', border: '1px solid var(--amber-line)', borderRadius: 10, padding: '12px 14px' }}>
+              <Icon name="alert" size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                ลบประกาศ <strong>{deleteTarget?.course.code}</strong> ไม่ได้ เพราะยืนยันรายชื่อ Lab Boy แล้ว
+                {deleteLocked.section ? ` (Sec ${deleteLocked.section})` : ''} และเจ้าหน้าที่ใช้รายชื่อนี้จัดทำเอกสาร
+                — หากต้องการลบ ให้ยกเลิกการยืนยันรายชื่อที่หน้าผู้สมัครก่อน
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <Button variant="ghost" onClick={() => setDeleteTarget(null)}>ปิด</Button>
+              <Link to={`/instructor/select?course=${deleteLocked.id}`} onClick={() => setDeleteTarget(null)}>
+                <Button variant="outline">ไปหน้าผู้สมัคร</Button>
+              </Link>
+            </div>
+          </div>
+        ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <p style={{ fontSize: 14, color: 'var(--ink-600)', margin: 0 }}>
             ต้องการลบประกาศ <strong>{deleteTarget?.course.code}</strong> ใช่หรือไม่?
@@ -690,6 +736,7 @@ export default function InstructorHome() {
             </Button>
           </div>
         </div>
+        )}
       </Modal>
 
       {/* Close Applications Confirm Modal */}

@@ -562,6 +562,20 @@ select.slot-control { width: 100%; cursor: pointer; }
 .cmd-detail-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 @keyframes cmd-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
+/* Hover popover on a calendar day (HolidayOverview DayPopover), fixed-positioned in <body>. */
+.cmd-pop { position: fixed; z-index: 1000; width: max-content; max-width: 300px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(42,34,98,0.16); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; animation: cmd-pop-in .12s ease-out; }
+@keyframes cmd-pop-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.cmd-pop-date { font-size: 12px; font-weight: 700; color: var(--ink-500); }
+.cmd-pop-item { display: flex; gap: 8px; align-items: stretch; }
+.cmd-pop-bar { flex: none; width: 4px; border-radius: 99px; background: var(--primary); }
+.cmd-pop-bar.public { background: var(--t-public); } .cmd-pop-bar.uni { background: var(--t-uni); }
+.cmd-pop-bar.noclass { background: var(--t-noclass); } .cmd-pop-bar.sub { background: var(--t-sub); }
+.cmd-pop-bar.event.exam { background: #E11D48; } .cmd-pop-bar.event.registration { background: #0EA5E9; }
+.cmd-pop-bar.event.deadline { background: #F59E0B; }
+.cmd-pop-name { font-size: 13.5px; font-weight: 600; color: var(--ink-900); line-height: 1.35; overflow-wrap: anywhere; }
+.cmd-pop-tag { font-size: 12px; color: var(--ink-500); margin-top: 1px; }
+@media (prefers-reduced-motion: reduce) { .cmd-pop { animation: none; } }
+
 .cmd-chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 99px; white-space: nowrap; color: #fff; }
 .cmd-chip.public { background: var(--t-public); } .cmd-chip.uni { background: var(--t-uni); }
 .cmd-chip.noclass { background: var(--t-noclass); } .cmd-chip.sub { background: var(--t-sub); }
@@ -670,14 +684,52 @@ select.slot-control { width: 100%; cursor: pointer; }
 .progress-track { height: 8px; }
 .progress-fill { background: linear-gradient(90deg, var(--green), color-mix(in srgb, var(--green) 70%, #fff)); }
 .progress-fill.is-full { background: linear-gradient(90deg, var(--primary), color-mix(in srgb, var(--primary) 70%, #fff)); }
+/* Task card: white surface with an amber accent, so it draws the eye
+   without turning the whole block orange. */
 .task-card {
-  background: linear-gradient(135deg, var(--amber-bg), color-mix(in srgb, var(--amber-bg) 60%, var(--bg-card))) !important;
+  background: var(--bg-card) !important;
   border: 1px solid var(--amber-line) !important;
   border-left: 4px solid var(--amber) !important;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 2px 10px rgba(217,119,6,0.06);
+  overflow: hidden;
 }
+.task-card-head {
+  display: flex; align-items: center; gap: 8px; padding: 12px 20px;
+  font-size: 14px; font-weight: 700; color: var(--amber-ink);
+  background: color-mix(in srgb, var(--amber-bg) 70%, var(--bg-card));
+  border-bottom: 1px solid var(--amber-line);
+}
+.task-card-count { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--amber); color: #fff; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
 .task-card-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--amber); color: #fff; }
-.task-row { border-bottom-color: var(--amber-line); }
+.task-card .task-row { padding: 12px 20px; border-bottom-color: var(--line-soft); transition: background .15s ease; }
+.task-card .task-row:hover { background: color-mix(in srgb, var(--amber-bg) 30%, var(--bg-card)); }
+.task-row-code { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+
+/* Instructor home: four even stat tiles that fill the row. */
+.ih-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
+@media (max-width: 1024px) { .ih-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .ih-stats { grid-template-columns: 1fr; } }
+
+/* Posting rows: icon meta lines, progress headline, compact icon actions. */
+.posting-meta { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--ink-500); margin-top: 4px; }
+.posting-meta svg { flex-shrink: 0; margin-top: 2px; color: var(--ink-400); }
+.progress-head { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--ink-500); }
+.progress-num { font-size: 16px; font-weight: 700; color: var(--ink-900); font-variant-numeric: tabular-nums; }
+.progress-num span { font-size: 13px; font-weight: 600; color: var(--ink-400); }
+.posting-actions { align-items: center; }
+.ih-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: var(--radius-btn);
+  border: 1px solid var(--line); background: var(--bg-card); color: var(--ink-500);
+  cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.ih-icon-btn:hover:not(:disabled) { background: var(--line-soft); color: var(--ink-900); }
+.ih-icon-btn.is-warn:hover:not(:disabled) { background: var(--amber-bg); color: var(--amber-ink); border-color: var(--amber-line); }
+.ih-icon-btn.is-danger:hover:not(:disabled) { background: var(--red-bg); color: var(--red); border-color: var(--red-line); }
+.ih-icon-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ih-icon-btn:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 720px) { .ih-icon-btn { width: 40px; height: 40px; } }
+@media (prefers-reduced-motion: reduce) { .ih-icon-btn, .task-card .task-row { transition: none; } }
 .posting-table tbody tr:hover { background: color-mix(in srgb, var(--primary-50) 70%, var(--bg-card)); }
 .course-card.is-imported { border-left: 4px solid var(--primary-100) !important; }
 .course-card.is-self { border-left: 4px solid var(--amber) !important; border-color: var(--amber-line); background: color-mix(in srgb, var(--amber-bg) 25%, var(--bg-card)); }

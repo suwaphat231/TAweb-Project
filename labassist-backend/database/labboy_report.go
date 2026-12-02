@@ -32,15 +32,36 @@ var ErrReporterDailyLimit = errors.New("student already reported today")
 var (
 	ErrPeerReporterNotAccepted = errors.New("reporter is not an accepted Lab Boy in the course")
 	ErrPeerTargetNotAccepted   = errors.New("reported student is not an accepted Lab Boy in the course")
-	// ErrPeerCourseTooSmall: students may report a fellow Lab Boy only in a
-	// course (section) with at least MinPeerReportLabBoys accepted Lab Boys,
-	// so the reported student cannot easily tell who sent it.
-	ErrPeerCourseTooSmall = errors.New("course has too few Lab Boys for student reports")
+	// ErrPeerReportsDisabled: the course instructor has not opened
+	// student-filed reports for this course row.
+	ErrPeerReportsDisabled = errors.New("student reports are not enabled for this course")
+	// ErrCourseNotReportReady: the course's Lab Boy roster is not confirmed
+	// yet, or staff have not confirmed the work schedule.
+	ErrCourseNotReportReady = errors.New("course roster or work schedule is not confirmed")
 )
 
-// MinPeerReportLabBoys is how many accepted Lab Boys (the reporter included)
-// a course needs before its students may report each other (user rule,
-// 2026-11-28: 6 or more).
+// CourseReportReady is whether Lab Boy reports are open for a course row:
+// the instructor has confirmed the roster (sent to staff) and staff have
+// confirmed the work schedule. Before that the Lab Boys have not started
+// working, so there is nothing to report (user rule, 2026-11-29). The course
+// must come from CourseByID, which fills these from the active posting.
+func CourseReportReady(c models.Course) bool {
+	return c.LabBoyRosterConfirmedAt != nil && c.LabBoyScheduleConfirmed
+}
+
+func courseReportReadyTx(tx *gorm.DB, courseID uint) (bool, error) {
+	var n int64
+	err := tx.Model(&models.Posting{}).
+		Where("course_id = ? AND is_active = ? AND lab_boy_roster_confirmed_at IS NOT NULL AND lab_boy_schedule_confirmed = ?", courseID, true, true).
+		Count(&n).Error
+	return n > 0, err
+}
+
+// MinPeerReportLabBoys is the group size (accepted Lab Boys, the reporter
+// included) below which the app warns that the reported student may be able
+// to guess who sent a report. It is advice only: since 2026-11-29 the course
+// instructor opens or closes student reports per course row, whatever its
+// size.
 const MinPeerReportLabBoys = 6
 
 // AppealWindow is how long the reported student has, from the moment a
@@ -61,6 +82,57 @@ func AcceptedLabBoyCount(courseID uint) (int64, error) {
 	return n, err
 }
 
+
+// peerReportsEnabledTx is whether the course instructor has opened
+// student-filed reports for this course row. Off by default.
+func peerReportsEnabledTx(tx *gorm.DB, courseID uint) (bool, error) {
+	var s models.CoursePeerReportSetting
+	err := tx.Where("course_id = ?", courseID).Limit(1).Find(&s).Error
+	return s.Enabled, err
+}
+
+// PeerReportSetting returns a course row's switch (zero value = off).
+func PeerReportSetting(courseID uint) (models.CoursePeerReportSetting, error) {
+	var s models.CoursePeerReportSetting
+	err := DB.Where("course_id = ?", courseID).Limit(1).Find(&s).Error
+	s.CourseID = courseID
+	return s, err
+}
+
+// SetPeerReportsEnabled turns student-filed reports on or off for one
+// course row and records who did it, with the group size at that moment,
+// in the append-only audit log. Turning it off only stops new reports;
+// reports already sent stay reviewable and appeals are unaffected.
+func SetPeerReportsEnabled(courseID uint, enabled bool, actorID uint) (models.CoursePeerReportSetting, error) {
+	s := models.CoursePeerReportSetting{CourseID: courseID, Enabled: enabled, UpdatedByID: &actorID, UpdatedAt: time.Now()}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var old models.CoursePeerReportSetting
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("course_id = ?", courseID).Limit(1).Find(&old).Error; err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "course_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"enabled", "updated_by_id", "updated_at"}),
+		}).Create(&s).Error; err != nil {
+			return err
+		}
+		var n int64
+		if err := tx.Model(&models.Application{}).Where("course_id = ? AND status = ?", courseID, models.AppAccepted).Count(&n).Error; err != nil {
+			return err
+		}
+		val := func(on bool) string { return fmt.Sprintf(`{"enabled":%t,"accepted_labboys":%d}`, on, n) }
+		return tx.Create(&models.StaffAuditLog{
+			EntityType: "course_peer_report_setting",
+			EntityID:   courseID,
+			Action:     map[bool]string{true: "enable_peer_reports", false: "disable_peer_reports"}[enabled],
+			ActorID:    actorID,
+			ActorName:  userName(actorID),
+			OldValue:   val(old.Enabled),
+			NewValue:   val(enabled),
+		}).Error
+	})
+	return s, err
+}
 
 const reportAuditEntity = "labboy_report"
 
@@ -216,13 +288,15 @@ func CreateSubmittedPeerReport(r *models.LabBoyReport) error {
 			return err
 		}
 
-		var accepted int64
-		if err := tx.Model(&models.Application{}).Where("course_id = ? AND status = ?", target.CourseID, models.AppAccepted).
-			Count(&accepted).Error; err != nil {
+		if ready, err := courseReportReadyTx(tx, target.CourseID); err != nil {
 			return err
+		} else if !ready {
+			return ErrCourseNotReportReady
 		}
-		if accepted < MinPeerReportLabBoys {
-			return ErrPeerCourseTooSmall
+		if on, err := peerReportsEnabledTx(tx, target.CourseID); err != nil {
+			return err
+		} else if !on {
+			return ErrPeerReportsDisabled
 		}
 
 		// One report per student per day. The reporter's application row is

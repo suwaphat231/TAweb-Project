@@ -1,24 +1,20 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { adminApi, coursesAPI } from '../../services/api'
 import { StatCard } from '../../components/ui/StatCard'
 import { StatusBadge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
-import { Modal } from '../../components/ui/Modal'
-import { Input } from '../../components/ui/Input'
-import { Select } from '../../components/ui/Select'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { Avatar } from '../../components/ui/Avatar'
 import { Table } from '../../components/ui/Table'
 import { AdminIcon } from '../../components/admin/AdminIcon'
+import { CreateUserModal } from '../../components/admin/CreateUserModal'
 import { useToast } from '../../hooks/useToast'
-import type { Course, UserRole } from '../../types'
+import type { Course } from '../../types'
 
 export default function AdminOverview() {
   const [showCreate, setShowCreate] = useState(false)
-  const [form, setForm] = useState({ full_name: '', role: 'instructor' as UserRole })
-  const qc = useQueryClient()
   const showToast = useToast()
 
   const { data: stats, isLoading: statsLoading } = useQuery({
@@ -38,23 +34,6 @@ export default function AdminOverview() {
     queryKey: ['admin-users', { limit: 7 }],
     queryFn: () => adminApi.users({ limit: 7 }),
   })
-
-  const createMut = useMutation({
-    mutationFn: adminApi.createUser,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-users'] })
-      qc.invalidateQueries({ queryKey: ['admin-stats'] })
-      setShowCreate(false)
-      setForm({ full_name: '', role: 'instructor' })
-      showToast('สร้างบัญชีผู้ใช้เรียบร้อยแล้ว', 'success')
-    },
-    onError: () => showToast('ไม่สามารถสร้างบัญชีได้ กรุณาตรวจสอบข้อมูล', 'error'),
-  })
-
-  function set(k: keyof typeof form) {
-    return (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-      setForm((f) => ({ ...f, [k]: e.target.value }))
-  }
 
   return (
     <div>
@@ -154,26 +133,11 @@ export default function AdminOverview() {
         </div>
       </div>
 
-      {/* Create User Modal */}
-      <Modal isOpen={showCreate} onClose={() => setShowCreate(false)} title="เพิ่มผู้ใช้ใหม่" size="md">
-        <form
-          onSubmit={(e) => { e.preventDefault(); createMut.mutate(form) }}
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-        >
-          <p style={{ fontSize: 13, color: 'var(--ink-500)' }}>
-            กรอกแค่ชื่อ-นามสกุลและบทบาท — อีเมลจะถูกเติมเองภายหลังตอนเจ้าของบัญชีเข้าสู่ระบบ
-          </p>
-          <Input label="ชื่อ-นามสกุล *" value={form.full_name} onChange={set('full_name')} required />
-          <Select
-            label="บทบาท *" value={form.role} onChange={set('role')}
-            options={[{ value: 'instructor', label: 'อาจารย์' }, { value: 'staff', label: 'เจ้าหน้าที่' }]}
-          />
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-            <Button type="button" variant="ghost" onClick={() => setShowCreate(false)}>ยกเลิก</Button>
-            <Button type="submit" loading={createMut.isPending}>สร้างบัญชี</Button>
-          </div>
-        </form>
-      </Modal>
+      <CreateUserModal
+        isOpen={showCreate}
+        onClose={() => setShowCreate(false)}
+        onCreated={() => showToast('สร้างบัญชีผู้ใช้เรียบร้อยแล้ว', 'success')}
+      />
     </div>
   )
 }

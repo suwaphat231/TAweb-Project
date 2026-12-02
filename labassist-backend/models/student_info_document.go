@@ -12,7 +12,10 @@ import "time"
 //
 // Allowlist: student_id, full_name_th, full_name_en, education_level,
 // curriculum, faculty, campus, student_status.
-// Sensitive fields (national_id, birth_date, age, etc.) are never stored.
+// Sensitive fields (national_id, birth_date, age, etc.) are never stored from
+// OCR. Since 2026-12-02 an admin may enter a student's national ID and birth
+// date when creating the account; those live encrypted on users
+// (NationalIDEnc / BirthDateEnc, package piicrypto), not here.
 type StudentInfoDocument struct {
 	ID       uint   `gorm:"primaryKey" json:"id"`
 	UserID   uint   `gorm:"uniqueIndex;not null" json:"user_id"`

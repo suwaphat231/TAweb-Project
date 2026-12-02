@@ -32,6 +32,10 @@ export interface User {
   ocr_student_status?: string | null
   /** Admin user list only, students only: a REG profile card image was uploaded. */
   has_reg_card?: boolean
+  /** Admin user list only, students only: national ID entered by an admin, all but the last 3 digits hidden. */
+  national_id_masked?: string
+  /** Admin user list only, students only: birth date (YYYY-MM-DD) entered by an admin. */
+  birth_date?: string
   transcript_status?: 'pass' | 'needs_review' | 'fail'
   transcript_message?: string
   transcript_confidence?: number
@@ -214,6 +218,8 @@ export interface Application {
   course_english_title?: string
   course_section?: number
   course_schedule?: string
+  /** Roster and work schedule confirmed — Lab Boy reports are open for this course. */
+  course_report_ready?: boolean
   role_applied: 'labboy'
   status: ApplicationStatus
   grade?: string
@@ -272,6 +278,16 @@ export interface CreateUserPayload {
   full_name: string
   full_name_en?: string
   role: UserRole
+  // Student accounts only.
+  name_prefix?: string
+  student_id?: string
+  /** 13 digits; dashes allowed. Stored encrypted, never returned in full. */
+  national_id?: string
+  phone?: string
+  /** YYYY-MM-DD (ค.ศ.). Stored encrypted. */
+  birth_date?: string
+  /** Optional @silpakorn.edu address; links the account at first Google sign-in. */
+  email?: string
 }
 
 export interface UpdateUserPayload {
@@ -293,6 +309,8 @@ export interface CreateCoursePayload {
   description?: string
   requirements?: string
   require_grade_proof?: boolean
+  /** Course instructor's switch for student-filed Lab Boy reports (default off). */
+  peer_reports_enabled?: boolean
   // Read-only, display-only — always sourced from the admin's Excel import,
   // never typed by the instructor. Only meaningful when editing one existing
   // section; opening new sections happens by picking imported rows instead.
@@ -1283,10 +1301,24 @@ export interface StudentRecord {
   }
 }
 
+/** Whether students of a course row may report each other. The course
+ *  instructor opens/closes it; `small_group` (fewer than `min_required`
+ *  Lab Boys) only adds a warning that the reporter may be guessed. */
 export interface PeerReportEligibility {
   allowed: boolean
   accepted_count: number
   min_required: number
+  small_group: boolean
+  warning?: string
+  /** Roster and work schedule are confirmed; `allowed` is false until then. */
+  course_ready: boolean
+}
+
+/** Instructor's view of a course row's student-report switch. */
+export interface PeerReportSetting extends PeerReportEligibility {
+  course_id: number
+  updated_at?: string
+  updated_by_name?: string
 }
 
 // ── Staff per-course document workflow (GET /staff/courses/:id/document-workflow) ──

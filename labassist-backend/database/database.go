@@ -170,6 +170,7 @@ func enrichApplication(a models.Application) models.Application {
 			a.CourseEnglishTitle = c.EnglishTitle
 			a.CourseSection = c.Section
 			a.CourseSchedule = c.Schedule
+			a.CourseReportReady = CourseReportReady(c)
 		}
 	} else if c, ok := CourseByID(a.CourseID); ok {
 		// Fallback for legacy rows where posting_id was not yet set.
@@ -178,6 +179,7 @@ func enrichApplication(a models.Application) models.Application {
 		a.CourseEnglishTitle = c.EnglishTitle
 		a.CourseSection = c.Section
 		a.CourseSchedule = c.Schedule
+		a.CourseReportReady = CourseReportReady(c)
 	}
 	if a.ReviewedByID != nil {
 		if u, ok := UserByID(*a.ReviewedByID); ok {
@@ -242,16 +244,20 @@ func UserByEmail(email string) (models.User, bool) {
 }
 
 // UnclaimedUserByName finds the admin-created account (no email, not yet
-// linked to Google, not a student) whose Thai or English full name matches
-// name. It only succeeds on exactly one match so an ambiguous name never
-// hands one person's role to someone else.
+// linked to Google) whose Thai or English full name matches name. Students
+// are included: an admin may create a student account in advance, and the
+// university Google account sends the English name, so it matches
+// full_name_en. Only admin-created students qualify (they always carry an
+// encrypted national ID), so a demo or imported student row without an
+// email can never be taken over by a Google sign-in. It only succeeds on exactly one match so an ambiguous name
+// never hands one person's account to someone else.
 func UnclaimedUserByName(name string) (models.User, bool) {
 	target := normalizeAccountName(name)
 	if target == "" {
 		return models.User{}, false
 	}
 	var candidates []models.User
-	if err := DB.Where("email = '' AND google_sub IS NULL AND role <> ? AND is_active = ?", models.RoleStudent, true).
+	if err := DB.Where("email = '' AND google_sub IS NULL AND is_active = ? AND (role <> ? OR national_id_enc IS NOT NULL)", true, models.RoleStudent).
 		Find(&candidates).Error; err != nil {
 		return models.User{}, false
 	}
@@ -281,6 +287,21 @@ func normalizeAccountName(s string) string {
 		}
 	}
 	return NormalizePersonName(s)
+}
+
+// StudentIDTaken reports whether any account, including a deleted one
+// (it still holds the unique index), already uses studentID.
+func StudentIDTaken(studentID string) (bool, error) {
+	var n int64
+	err := DB.Unscoped().Model(&models.User{}).Where("student_id = ?", studentID).Count(&n).Error
+	return n > 0, err
+}
+
+// EmailTaken is StudentIDTaken for email.
+func EmailTaken(email string) (bool, error) {
+	var n int64
+	err := DB.Unscoped().Model(&models.User{}).Where("email = ?", email).Count(&n).Error
+	return n > 0, err
 }
 
 func UserByStudentID(studentID string) (models.User, bool) {
@@ -1665,6 +1686,7 @@ func migrateApplicationData(db *gorm.DB) error {
 		&models.LabBoyReportEvidence{},
 		&models.LabBoyReportReview{},
 		&models.LabBoyReportStatusHistory{},
+		&models.CoursePeerReportSetting{},
 		&models.CourseEditRequest{},
 		&models.TranscriptImage{},
 	)

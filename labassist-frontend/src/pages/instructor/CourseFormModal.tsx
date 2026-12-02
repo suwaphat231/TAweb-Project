@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { instructorApi } from '../../services/api'
+import { instructorApi, reportsApi } from '../../services/api'
+import { useAuth } from '../../hooks/useAuth'
+import { ToggleSwitch } from '../../components/ui/ToggleSwitch'
 import { Modal } from '../../components/ui/Modal'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
@@ -158,6 +160,30 @@ export function CourseFormModal({
     if (!minGrade) missing.push('เกรดเฉลี่ยขั้นต่ำ')
   }
 
+  // Student-filed reports switch. Only the course's instructors set it (the
+  // server refuses admin), so admin does not see it. When editing, the
+  // current value is loaded once per opening; gcTime 0 so a reopen never
+  // starts from a stale cached value.
+  const { user } = useAuth()
+  const canSetPeerReports = user?.role !== 'admin'
+  const { data: peerSetting, isFetching: peerFetching } = useQuery({
+    queryKey: ['peer-report-setting', editId],
+    queryFn: () => reportsApi.peerReportSetting(editId as number),
+    enabled: isOpen && !!editId && canSetPeerReports,
+    gcTime: 0,
+  })
+  useEffect(() => {
+    if (!isOpen || !peerSetting || peerFetching || form.peer_reports_enabled !== undefined) return
+    setForm((f) => ({ ...f, peer_reports_enabled: peerSetting.allowed }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, peerSetting, peerFetching])
+  const peerOn = !!form.peer_reports_enabled
+  // At posting time nobody is accepted yet, so judge the group by its size:
+  // accepted Lab Boys when editing, otherwise the slots asked for.
+  const peerMin = peerSetting?.min_required ?? 6
+  const groupSize = editId && peerSetting ? Math.max(peerSetting.accepted_count, Number(slotsStr) || 0) : Number(slotsStr) || 0
+  const smallGroup = groupSize > 0 && groupSize < peerMin
+
   const today = todayBangkok()
   const minDeadline = initialDeadline && initialDeadline < today ? initialDeadline : today
 
@@ -276,26 +302,61 @@ export function CourseFormModal({
           <Select label={editId ? 'เกรดเฉลี่ยขั้นต่ำ' : 'เกรดเฉลี่ยขั้นต่ำ *'} value={minGrade} onChange={(e) => setMinGrade(e.target.value)} options={GRADE_OPTIONS} required={!editId}
             hint="ผู้สมัครต้องมีเกรดเฉลี่ยไม่ต่ำกว่าเกณฑ์ที่กำหนด" />
 
-          <label
+          <div
             title="นักศึกษาต้องแนบรูปเกรด (เช่น ภาพจาก MyReg) ตอนสมัคร แทนการกรอกเกรดเอง"
             style={{
-              display: 'flex', alignItems: 'flex-start', gap: 10,
-              padding: '10px 12px', borderRadius: 10, cursor: 'pointer',
+              display: 'flex', alignItems: 'center', gap: 12,
+              padding: '10px 12px', borderRadius: 10,
               border: form.require_grade_proof ? '2px solid var(--primary)' : '1.5px solid var(--line)',
               background: form.require_grade_proof ? 'var(--primary-50)' : 'var(--bg-card)',
             }}
           >
-            <input
-              type="checkbox"
-              checked={!!form.require_grade_proof}
-              onChange={(e) => setForm(f => ({ ...f, require_grade_proof: e.target.checked }))}
-              style={{ marginTop: 2 }}
-            />
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-900)' }}>ต้องแนบรูปภาพเกรดยืนยัน</div>
-              <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2 }}>เช่น ภาพเกรดจาก MyReg</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div id="grade-proof-label" style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-900)' }}>ต้องแนบรูปภาพเกรดยืนยัน</div>
+              <div id="grade-proof-desc" style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2 }}>เช่น ภาพเกรดจาก MyReg</div>
             </div>
-          </label>
+            <ToggleSwitch
+              checked={!!form.require_grade_proof}
+              onChange={(v) => setForm(f => ({ ...f, require_grade_proof: v }))}
+              labelledBy="grade-proof-label"
+              describedBy="grade-proof-desc"
+            />
+          </div>
+
+          {canSetPeerReports && (
+            <div style={{
+              padding: '10px 12px', borderRadius: 10,
+              border: peerOn ? '2px solid var(--primary)' : '1.5px solid var(--line)',
+              background: peerOn ? 'var(--primary-50)' : 'var(--bg-card)',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div id="peer-report-label" style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-900)' }}>เปิดให้ Lab Boy รายงานพฤติกรรมกันเอง</div>
+                  <div id="peer-report-desc" style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2 }}>
+                    รายงานจากนักศึกษาจะมีผลเมื่ออาจารย์ยืนยันเท่านั้น · ปิดภายหลังได้ รายงานที่ส่งมาแล้วยังตรวจสอบได้
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={peerOn}
+                  onChange={(v) => setForm((f) => ({ ...f, peer_reports_enabled: v }))}
+                  labelledBy="peer-report-label"
+                  describedBy="peer-report-desc"
+                  disabled={!!editId && peerFetching && form.peer_reports_enabled === undefined}
+                />
+              </div>
+              {peerOn && (
+                <div role="note" style={{
+                  marginTop: 10, fontSize: 12, lineHeight: 1.6, borderRadius: 8, padding: '8px 10px',
+                  ...(smallGroup
+                    ? { background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E' }
+                    : { background: 'var(--bg-card)', border: '1px solid var(--line)', color: 'var(--ink-600)' }),
+                }}>
+                  <strong>หมายเหตุ:</strong> ระบบจะไม่แสดงชื่อผู้รายงานให้นักศึกษาที่ถูกรายงานเห็น แต่หากรายวิชามี Lab Boy จำนวนน้อย นักศึกษาที่ถูกรายงานอาจคาดเดาได้ว่าใครเป็นผู้รายงาน
+                  {smallGroup && ` — รายวิชานี้มี Lab Boy ${groupSize} คน (น้อยกว่า ${peerMin} คน) จึงมีโอกาสนี้สูง`}
+                </div>
+              )}
+            </div>
+          )}
 
         </FormSection>
 

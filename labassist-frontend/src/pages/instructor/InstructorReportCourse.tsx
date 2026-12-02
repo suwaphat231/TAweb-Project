@@ -34,7 +34,7 @@ export default function InstructorReportCourse() {
   const { courseId } = useParams()
   const id = Number(courseId) || 0
   const navigate = useNavigate()
-  const { data: groups = [], isLoading: groupsLoading, isError: groupsError } = useReportCourses()
+  const { data: groups = [], isLoading: groupsLoading, isError: groupsError } = useReportCourses({ readyOnly: true })
   const group = groups.find((g) => g.sections.some((s) => s.id === id))
   const sections = group?.sections ?? []
 
@@ -96,7 +96,7 @@ export default function InstructorReportCourse() {
   if (groupsLoading) return <PageLoading />
   if (groupsError) return <ErrorState />
   if (!group) {
-    return <EmptyState title="ไม่พบรายวิชา" description="รายวิชานี้ไม่อยู่ในรายวิชาที่ท่านเป็นผู้สอน" action={{ label: 'กลับไปหน้ารายวิชา', onClick: () => navigate('/instructor/reports') }} />
+    return <EmptyState title="ไม่พบรายวิชา" description="รายวิชานี้ไม่อยู่ในรายวิชาที่ท่านเป็นผู้สอน หรือยังไม่พร้อมบันทึกการปฏิบัติงาน (ต้องยืนยันรายชื่อ Lab Boy และเจ้าหน้าที่ยืนยันตารางปฏิบัติงานก่อน)" action={{ label: 'กลับไปหน้ารายวิชา', onClick: () => navigate('/instructor/reports') }} />
   }
 
   const title = displayCourseTitle(group.title, group.english_title)

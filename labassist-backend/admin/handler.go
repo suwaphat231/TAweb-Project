@@ -11,10 +11,12 @@ import (
 	"labassist/config"
 	"labassist/database"
 	"labassist/models"
+	"labassist/piicrypto"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -28,6 +30,17 @@ type CreateUserRequest struct {
 	FullName   string          `json:"full_name" binding:"required" example:"สมชาย ใจดี"`
 	FullNameEn string          `json:"full_name_en" example:"Somchai Jaidee"`
 	Role       models.UserRole `json:"role" binding:"required" example:"instructor"`
+
+	// Student accounts only (role = student); ignored for other roles.
+	NamePrefix string `json:"name_prefix" example:"นาย"`
+	StudentID  string `json:"student_id" example:"660000000"`
+	NationalID string `json:"national_id" example:"1101700230705"`
+	Phone      string `json:"phone" example:"0812345678"`
+	BirthDate  string `json:"birth_date" example:"2005-03-14"` // YYYY-MM-DD (ค.ศ.)
+	// Email is optional: the student's @silpakorn.edu address links the
+	// account exactly at first Google sign-in. Without it the account is
+	// claimed only when the Google name matches full_name_en exactly.
+	Email string `json:"email" example:"jaidee_s@silpakorn.edu"`
 }
 
 // UpdateUserRequest is the request body for editing a user's name/role
@@ -134,6 +147,62 @@ func (h *Handler) Users(c *gin.Context) {
 	c.JSON(http.StatusOK, rows)
 }
 
+// StudentPersonalData godoc
+// @Summary      ดูเลขประจำตัวประชาชนเต็มและวันเกิดของนักศึกษา (แอดมินเท่านั้น)
+// @Tags         admin
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  int  true  "User ID"
+// @Success      200  {object}  map[string]string
+// @Failure      404  {object}  handlers.ErrorResponse
+// @Router       /admin/users/{id}/personal-data [get]
+func (h *Handler) StudentPersonalData(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	u, ok := database.UserByID(uint(id))
+	if !ok || u.Role != models.RoleStudent {
+		c.JSON(http.StatusNotFound, gin.H{"error": "ไม่พบนักศึกษา"})
+		return
+	}
+	out := gin.H{"national_id": "", "birth_date": ""}
+	for key, enc := range map[string]*string{"national_id": u.NationalIDEnc, "birth_date": u.BirthDateEnc} {
+		if enc == nil {
+			continue
+		}
+		v, err := piicrypto.Decrypt(*enc)
+		if errors.Is(err, piicrypto.ErrNoKey) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "ระบบยังไม่ได้ตั้งค่ากุญแจเข้ารหัส (PII_ENCRYPTION_KEY)"})
+			return
+		}
+		if err != nil {
+			log.Printf("decrypt %s of user %d: %v", key, u.ID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "ถอดรหัสข้อมูลไม่ได้ (กุญแจเข้ารหัสอาจถูกเปลี่ยน)"})
+			return
+		}
+		if key == "national_id" && len(v) == 13 {
+			v = v[0:1] + "-" + v[1:5] + "-" + v[5:10] + "-" + v[10:12] + "-" + v[12:]
+		}
+		out[key] = v
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, out)
+}
+
+// addPersonalData puts the admin-entered national ID (masked) and birth
+// date on an admin user-list row. A value that cannot be decrypted (no key,
+// or a key that changed) is left out rather than failing the whole list.
+func addPersonalData(row map[string]any, u models.User) {
+	if u.NationalIDEnc != nil {
+		if id, err := piicrypto.Decrypt(*u.NationalIDEnc); err == nil {
+			row["national_id_masked"] = maskNationalID(id)
+		}
+	}
+	if u.BirthDateEnc != nil {
+		if d, err := piicrypto.Decrypt(*u.BirthDateEnc); err == nil {
+			row["birth_date"] = d
+		}
+	}
+}
+
 // withRegCards adds, for students, the status OCR read off their REG card
 // (ocr_student_status) and whether the card image exists (has_reg_card), so
 // the admin can spot students who are no longer ปกติ and suspend them.
@@ -164,6 +233,7 @@ func withRegCards(users []models.User) ([]map[string]any, error) {
 			card := cards[u.ID]
 			row["ocr_student_status"] = card.OcrStudentStatus
 			row["has_reg_card"] = card.HasImage
+			addPersonalData(row, u)
 		}
 		out = append(out, row)
 	}
@@ -218,16 +288,112 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := database.CreateUser(models.User{
-		FullName:   body.FullName,
+	switch body.Role {
+	case models.RoleStudent, models.RoleInstructor, models.RoleStaff:
+	case models.RoleAdmin:
+		c.JSON(http.StatusForbidden, gin.H{"error": "ไม่สามารถสร้างบัญชีผู้ดูแลระบบ (Admin) จากหน้านี้ได้"})
+		return
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "บทบาทไม่ถูกต้อง"})
+		return
+	}
+	u := models.User{
+		FullName:   strings.TrimSpace(body.FullName),
 		FullNameEn: strings.TrimSpace(body.FullNameEn),
 		Role:       body.Role,
-	})
+	}
+	if u.FullName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณากรอกชื่อ-นามสกุล"})
+		return
+	}
+	if body.Role == models.RoleStudent {
+		status, msg := fillStudentFields(&u, body)
+		if status != 0 {
+			c.JSON(status, gin.H{"error": msg})
+			return
+		}
+	}
+
+	user, err := database.CreateUser(u)
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "could not create user"})
+		if errors.Is(err, database.ErrConflict) {
+			c.JSON(http.StatusConflict, gin.H{"error": "ข้อมูลซ้ำกับบัญชีที่มีอยู่แล้ว (รหัสนักศึกษาหรืออีเมล)"})
+			return
+		}
+		log.Printf("create user: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "สร้างบัญชีไม่สำเร็จ กรุณาลองใหม่"})
 		return
 	}
 	c.JSON(http.StatusCreated, user)
+}
+
+// fillStudentFields validates the student-only fields of a create request
+// and copies them onto u, encrypting the national ID and birth date. It
+// returns a non-zero HTTP status and a Thai message when something is wrong.
+func fillStudentFields(u *models.User, body CreateUserRequest) (int, string) {
+	if !models.IsValidNamePrefix(body.NamePrefix) {
+		return http.StatusBadRequest, "กรุณาเลือกคำนำหน้า (นาย / นางสาว)"
+	}
+	studentID, ok := normalizeStudentID(body.StudentID)
+	if !ok {
+		return http.StatusBadRequest, "รหัสนักศึกษาต้องเป็นตัวเลข 8-10 หลัก"
+	}
+	nationalID, ok := normalizeNationalID(body.NationalID)
+	if !ok {
+		return http.StatusBadRequest, "เลขประจำตัวประชาชนไม่ถูกต้อง (ต้องมี 13 หลักและเลขตรวจสอบถูกต้อง)"
+	}
+	phone, ok := normalizePhone(body.Phone)
+	if !ok {
+		return http.StatusBadRequest, "เบอร์โทรศัพท์ต้องเป็นตัวเลข 9-10 หลัก"
+	}
+	birthDate, ok := normalizeBirthDate(body.BirthDate, time.Now())
+	if !ok {
+		return http.StatusBadRequest, "วันเกิดไม่ถูกต้อง"
+	}
+	email, ok := normalizeUniversityEmail(body.Email)
+	if !ok {
+		return http.StatusBadRequest, "อีเมลต้องเป็นอีเมลมหาวิทยาลัย (@silpakorn.edu)"
+	}
+	if email == "" && u.FullNameEn == "" {
+		return http.StatusBadRequest, "กรุณากรอกชื่อภาษาอังกฤษหรืออีเมลมหาวิทยาลัย เพื่อให้ระบบผูกบัญชีตอนนักศึกษาเข้าสู่ระบบด้วย Google"
+	}
+
+	if taken, err := database.StudentIDTaken(studentID); err != nil {
+		log.Printf("create student: check student_id: %v", err)
+		return http.StatusInternalServerError, "สร้างบัญชีไม่สำเร็จ กรุณาลองใหม่"
+	} else if taken {
+		return http.StatusConflict, "รหัสนักศึกษานี้มีบัญชีอยู่แล้ว (รวมถึงบัญชีที่ถูกลบ)"
+	}
+	if email != "" {
+		if taken, err := database.EmailTaken(email); err != nil {
+			log.Printf("create student: check email: %v", err)
+			return http.StatusInternalServerError, "สร้างบัญชีไม่สำเร็จ กรุณาลองใหม่"
+		} else if taken {
+			return http.StatusConflict, "อีเมลนี้มีบัญชีอยู่แล้ว"
+		}
+	}
+
+	nidEnc, err := piicrypto.Encrypt(nationalID)
+	if err == nil {
+		var bdEnc string
+		if bdEnc, err = piicrypto.Encrypt(birthDate); err == nil {
+			u.NationalIDEnc = &nidEnc
+			u.BirthDateEnc = &bdEnc
+		}
+	}
+	if errors.Is(err, piicrypto.ErrNoKey) {
+		return http.StatusServiceUnavailable, "ระบบยังไม่ได้ตั้งค่ากุญแจเข้ารหัส (PII_ENCRYPTION_KEY) จึงบันทึกเลขประจำตัวประชาชนและวันเกิดไม่ได้ กรุณาติดต่อผู้ดูแลเซิร์ฟเวอร์"
+	}
+	if err != nil {
+		log.Printf("create student: encrypt: %v", err)
+		return http.StatusInternalServerError, "สร้างบัญชีไม่สำเร็จ กรุณาลองใหม่"
+	}
+
+	u.NamePrefix = body.NamePrefix
+	u.StudentID = &studentID
+	u.Phone = &phone
+	u.Email = email
+	return 0, ""
 }
 
 // UpdateUser godoc

@@ -228,3 +228,15 @@ type StudentAppeal struct {
 	DecidedAt *time.Time `json:"decided_at,omitempty"`
 	Reason    string     `json:"reason,omitempty"`
 }
+
+// CoursePeerReportSetting is the course instructor's switch for whether the
+// Lab Boys of one course row (section/slot) may report each other. With no
+// row, or Enabled false, student-filed reports are closed. The instructor
+// decides; the app only warns when the group is small enough that the
+// reported student could guess who sent a report.
+type CoursePeerReportSetting struct {
+	CourseID    uint      `gorm:"primaryKey;autoIncrement:false" json:"course_id"`
+	Enabled     bool      `gorm:"not null;default:false" json:"enabled"`
+	UpdatedByID *uint     `json:"updated_by_id,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}

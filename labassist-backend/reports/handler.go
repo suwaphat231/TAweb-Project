@@ -2,8 +2,9 @@
 // filed by the course's instructor takes effect (CONFIRMED) as soon as that
 // instructor submits it. A student may also report another Lab Boy of the
 // same course; that report waits (SUBMITTED) until the course instructor
-// confirms or rejects it — and only in a course with at least
-// database.MinPeerReportLabBoys accepted Lab Boys. Once CONFIRMED, other
+// confirms or rejects it — and only in a course row whose instructor has
+// opened student reports (off by default; the instructor is warned when the
+// group has fewer than database.MinPeerReportLabBoys). Once CONFIRMED, other
 // instructors see the student flagged as reported when the student applies
 // to their course, and the reported student is told (never by whom) and may
 // appeal once within database.AppealWindow; whoever confirmed the report
@@ -194,12 +195,22 @@ func resolveApplication(c *gin.Context, actor Actor, r *models.LabBoyReport) boo
 		c.JSON(http.StatusBadRequest, gin.H{"error": "รายงานได้เฉพาะนักศึกษาที่เป็น Lab Boy ของรายวิชานี้"})
 		return false
 	}
+	if !database.CourseReportReady(course) {
+		c.JSON(http.StatusForbidden, gin.H{"error": courseNotReadyMessage})
+		return false
+	}
 	r.StudentID = app.StudentID
 	r.CourseID = app.CourseID
 	return true
 }
 
-var peerTooSmallMessage = fmt.Sprintf("รายวิชานี้มี Lab Boy น้อยกว่า %d คน จึงไม่เปิดให้นักศึกษารายงานกันเอง หากพบปัญหาโปรดแจ้งอาจารย์ผู้สอนโดยตรง", database.MinPeerReportLabBoys)
+const courseNotReadyMessage = "รายวิชานี้ยังบันทึกการปฏิบัติงานไม่ได้ ต้องยืนยันรายชื่อ Lab Boy และเจ้าหน้าที่ยืนยันตารางปฏิบัติงานก่อน"
+
+const peerDisabledMessage ="อาจารย์ผู้สอนยังไม่เปิดให้นักศึกษารายงานกันเองในรายวิชานี้ หากพบปัญหาโปรดแจ้งอาจารย์ผู้สอนโดยตรง"
+
+// peerSmallGroupWarning is shown to the instructor before opening student
+// reports, and to the reporting student, when the group is small.
+var peerSmallGroupWarning = fmt.Sprintf("รายวิชานี้มี Lab Boy น้อยกว่า %d คน นักศึกษาที่ถูกรายงานอาจคาดเดาได้ว่าใครเป็นผู้รายงาน แม้ระบบจะไม่แสดงชื่อผู้รายงานก็ตาม", database.MinPeerReportLabBoys)
 
 func writeDBError(c *gin.Context, err error, what string) {
 	switch {
@@ -209,8 +220,10 @@ func writeDBError(c *gin.Context, err error, what string) {
 		c.JSON(http.StatusConflict, gin.H{"error": "สถานะรายงานเปลี่ยนไปแล้ว กรุณาโหลดหน้าใหม่"})
 	case errors.Is(err, database.ErrReporterDailyLimit):
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "ส่งรายงานได้วันละ 1 ครั้ง กรุณาลองใหม่ในวันถัดไป"})
-	case errors.Is(err, database.ErrPeerCourseTooSmall):
-		c.JSON(http.StatusForbidden, gin.H{"error": peerTooSmallMessage})
+	case errors.Is(err, database.ErrCourseNotReportReady):
+		c.JSON(http.StatusForbidden, gin.H{"error": courseNotReadyMessage})
+	case errors.Is(err, database.ErrPeerReportsDisabled):
+		c.JSON(http.StatusForbidden, gin.H{"error": peerDisabledMessage})
 	case errors.Is(err, database.ErrAppealClosed):
 		c.JSON(http.StatusConflict, gin.H{"error": "พ้นกำหนดยื่นอุทธรณ์แล้ว"})
 	case errors.Is(err, database.ErrAlreadyAppealed):
@@ -487,8 +500,10 @@ func (h *Handler) StudentCreate(c *gin.Context) {
 	r.ReporterID = actor.ID
 	if err := database.CreateSubmittedPeerReport(&r); err != nil {
 		switch {
-		case errors.Is(err, database.ErrPeerCourseTooSmall):
-			c.JSON(http.StatusForbidden, gin.H{"error": peerTooSmallMessage})
+		case errors.Is(err, database.ErrCourseNotReportReady):
+			c.JSON(http.StatusForbidden, gin.H{"error": courseNotReadyMessage})
+		case errors.Is(err, database.ErrPeerReportsDisabled):
+			c.JSON(http.StatusForbidden, gin.H{"error": peerDisabledMessage})
 		case errors.Is(err, database.ErrPeerReporterNotAccepted):
 			c.JSON(http.StatusForbidden, gin.H{"error": "ส่งรายงานได้เฉพาะ Lab Boy ที่ได้รับการยืนยันในรายวิชาเดียวกัน"})
 		case errors.Is(err, database.ErrPeerTargetNotAccepted):
@@ -993,11 +1008,32 @@ func (h *Handler) StudentAppeal(c *gin.Context) {
 type PeerReportEligibility struct {
 	Allowed       bool  `json:"allowed"`
 	AcceptedCount int64 `json:"accepted_count"`
-	MinRequired   int   `json:"min_required"`
+	// MinRequired is the advised group size; below it SmallGroup is true and
+	// Warning explains that the reporter may be guessed.
+	MinRequired int    `json:"min_required"`
+	SmallGroup  bool   `json:"small_group"`
+	Warning     string `json:"warning,omitempty"`
+	// CourseReady: roster and work schedule are confirmed. Allowed is false
+	// until then, whatever the instructor's switch says.
+	CourseReady bool `json:"course_ready"`
+}
+
+func eligibilityFor(courseID uint, enabled bool) (PeerReportEligibility, error) {
+	n, err := database.AcceptedLabBoyCount(courseID)
+	if err != nil {
+		return PeerReportEligibility{}, err
+	}
+	course, _ := database.CourseByID(courseID)
+	ready := database.CourseReportReady(course)
+	e := PeerReportEligibility{Allowed: enabled && ready, AcceptedCount: n, MinRequired: database.MinPeerReportLabBoys, CourseReady: ready}
+	if n < database.MinPeerReportLabBoys {
+		e.SmallGroup, e.Warning = true, peerSmallGroupWarning
+	}
+	return e, nil
 }
 
 // StudentReportEligibility godoc
-// @Summary      รายวิชานี้เปิดให้นักศึกษารายงานกันเองหรือไม่ (ต้องมี Lab Boy ที่ได้รับเลือกตั้งแต่ 6 คน)
+// @Summary      รายวิชานี้เปิดให้นักศึกษารายงานกันเองหรือไม่ (อาจารย์ผู้สอนเป็นผู้เปิด/ปิด)
 // @Tags         reports
 // @Produce      json
 // @Security     BearerAuth
@@ -1009,12 +1045,125 @@ func (h *Handler) StudentReportEligibility(c *gin.Context) {
 	if !ok {
 		return
 	}
-	n, err := database.AcceptedLabBoyCount(id)
+	set, err := database.PeerReportSetting(id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 		return
 	}
-	c.JSON(http.StatusOK, PeerReportEligibility{
-		Allowed: n >= database.MinPeerReportLabBoys, AcceptedCount: n, MinRequired: database.MinPeerReportLabBoys,
-	})
+	e, err := eligibilityFor(id, set.Enabled)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	c.JSON(http.StatusOK, e)
+}
+
+// PeerReportSettingView is the instructor's view of a course row's switch.
+type PeerReportSettingView struct {
+	CourseID uint `json:"course_id"`
+	PeerReportEligibility
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	UpdatedByName string     `json:"updated_by_name,omitempty"`
+}
+
+// ownCourseForSetting checks the caller teaches the course. Admin is
+// deliberately not let through: only the course's instructors open or close
+// student reports.
+func ownCourseForSetting(c *gin.Context) (uint, bool) {
+	id, ok := idParam(c, "id")
+	if !ok {
+		return 0, false
+	}
+	course, found := database.CourseByID(id)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "course not found"})
+		return 0, false
+	}
+	if !database.InstructorOwnsCourse(course, actorFrom(c).ID, "", false) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "เปิด/ปิดได้เฉพาะอาจารย์ผู้สอนของรายวิชานี้"})
+		return 0, false
+	}
+	return id, true
+}
+
+func settingView(set models.CoursePeerReportSetting) (PeerReportSettingView, error) {
+	e, err := eligibilityFor(set.CourseID, set.Enabled)
+	// For the instructor, Allowed is the switch itself (the posting form shows
+	// and saves it); CourseReady says separately whether reports are open yet.
+	e.Allowed = set.Enabled
+	v := PeerReportSettingView{CourseID: set.CourseID, PeerReportEligibility: e}
+	if set.UpdatedByID != nil {
+		t := set.UpdatedAt
+		v.UpdatedAt = &t
+		if u, ok := database.UserByID(*set.UpdatedByID); ok {
+			v.UpdatedByName = u.DisplayName()
+		}
+	}
+	return v, err
+}
+
+// InstructorPeerReportSetting godoc
+// @Summary      ดูสถานะการเปิดให้นักศึกษารายงานกันเองของรายวิชา (อาจารย์ผู้สอน)
+// @Tags         reports
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path      int  true  "Course ID"
+// @Success      200  {object}  PeerReportSettingView
+// @Router       /instructor/courses/{id}/peer-reports [get]
+func (h *Handler) InstructorPeerReportSetting(c *gin.Context) {
+	id, ok := ownCourseForSetting(c)
+	if !ok {
+		return
+	}
+	set, err := database.PeerReportSetting(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	v, err := settingView(set)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	c.JSON(http.StatusOK, v)
+}
+
+// SetPeerReportInput is the body of PUT /instructor/courses/:id/peer-reports.
+type SetPeerReportInput struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// SetInstructorPeerReportSetting godoc
+// @Summary      เปิด/ปิดให้นักศึกษารายงานกันเองในรายวิชา (อาจารย์ผู้สอน)
+// @Description  ปิดแล้วนักศึกษาส่งรายงานใหม่ไม่ได้ รายงานที่ส่งมาแล้วยังตรวจสอบได้ตามปกติ
+// @Tags         reports
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id    path      int                 true  "Course ID"
+// @Param        body  body      SetPeerReportInput  true  "enabled"
+// @Success      200   {object}  PeerReportSettingView
+// @Router       /instructor/courses/{id}/peer-reports [put]
+func (h *Handler) SetInstructorPeerReportSetting(c *gin.Context) {
+	id, ok := ownCourseForSetting(c)
+	if !ok {
+		return
+	}
+	var in SetPeerReportInput
+	if err := c.ShouldBindJSON(&in); err != nil || in.Enabled == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ข้อมูลไม่ครบถ้วน"})
+		return
+	}
+	set, err := database.SetPeerReportsEnabled(id, *in.Enabled, actorFrom(c).ID)
+	if err != nil {
+		log.Printf("set peer reports: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	v, err := settingView(set)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }

@@ -76,7 +76,9 @@ export default function StudentReports() {
   })
 
   // แสดงเฉพาะวิชาที่นักศึกษาได้รับการยืนยันเข้าปฏิบัติงานแล้ว (status === 'accepted')
-  const myApps = rawApps.filter((app) => app.status === 'accepted')
+  // Only courses whose Lab Boy roster and work schedule are both confirmed —
+  // before that nobody has started working, so there is nothing to report.
+  const myApps = rawApps.filter((app) => app.status === 'accepted' && app.course_report_ready)
 
   // 2. Fetch peers for the selected course
   const { data: rawPeers = [], isLoading: peersLoading, isError: peersError, refetch: refetchPeers } = useQuery<Peer[]>({
@@ -88,9 +90,9 @@ export default function StudentReports() {
   // แสดงเฉพาะเพื่อนร่วมแล็บคนอื่นๆ ที่ได้รับการยืนยันเข้าปฏิบัติงานแล้ว (status === 'accepted') และไม่ใช่ตนเอง
   const peers = rawPeers.filter((p) => !p.is_self && p.status === 'accepted')
 
-  // Students may report each other only in a course with 6+ accepted Lab
-  // Boys, so the reported student cannot easily tell who sent it. The
-  // server enforces this too; this only hides the buttons.
+  // Students may report each other only where the course instructor has
+  // opened it; a small group adds a warning that the reporter may be
+  // guessed. The server enforces this too; this only hides the buttons.
   const { data: eligibility } = useQuery({
     queryKey: ['student', 'report-eligibility', selectedApp?.course_id],
     queryFn: () => reportsApi.reportEligibility(selectedApp!.course_id),
@@ -172,7 +174,7 @@ export default function StudentReports() {
               ) : myApps.length === 0 ? (
                 <EmptyState
                   title="ยังไม่มีรายวิชาที่ปฏิบัติงาน"
-                  description="เมื่อได้รับเลือกเป็น Lab Boy ในรายวิชาใด รายวิชานั้นจะแสดงที่นี่"
+                  description="รายวิชาจะแสดงที่นี่เมื่ออาจารย์ยืนยันรายชื่อ Lab Boy และเจ้าหน้าที่ยืนยันตารางปฏิบัติงานแล้ว"
                 />
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 18 }}>
@@ -281,8 +283,15 @@ export default function StudentReports() {
                   <div role="note" style={{ display: 'flex', gap: 10, alignItems: 'flex-start', background: 'var(--blue-bg)', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 14px', fontSize: 13, color: 'var(--ink-700)', marginBottom: 12, lineHeight: 1.6 }}>
                     <Icon name="alert" size={18} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 1 }} />
                     <span>
-                      รายวิชานี้มี Lab Boy {eligibility.accepted_count} คน (น้อยกว่า {eligibility.min_required} คน) จึงไม่เปิดให้นักศึกษารายงานกันเอง
-                      เพื่อไม่ให้ระบุตัวผู้รายงานได้ง่าย — หากพบปัญหาโปรดแจ้งอาจารย์ผู้สอนโดยตรง
+                      อาจารย์ผู้สอนยังไม่เปิดให้นักศึกษารายงานกันเองในรายวิชานี้ — หากพบปัญหาโปรดแจ้งอาจารย์ผู้สอนโดยตรง
+                    </span>
+                  </div>
+                )}
+                {eligibility?.allowed && eligibility.small_group && (
+                  <div role="note" style={{ display: 'flex', gap: 10, alignItems: 'flex-start', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 10, padding: '12px 14px', fontSize: 13, color: '#92400E', marginBottom: 12, lineHeight: 1.6 }}>
+                    <Icon name="alert" size={18} style={{ color: '#B45309', flexShrink: 0, marginTop: 1 }} />
+                    <span>
+                      <strong>หมายเหตุ:</strong> {eligibility.warning}
                     </span>
                   </div>
                 )}
@@ -379,6 +388,12 @@ export default function StudentReports() {
                 <div>{selectedApp?.course_code} {selectedApp?.course_title}</div>
               </div>
             </div>
+
+            {eligibility?.small_group && (
+              <div role="note" style={{ fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '10px 12px', lineHeight: 1.6 }}>
+                <strong>หมายเหตุ:</strong> {eligibility.warning}
+              </div>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
               <Input
