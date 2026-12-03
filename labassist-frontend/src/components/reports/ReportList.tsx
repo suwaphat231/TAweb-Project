@@ -7,6 +7,7 @@ import { Skeleton } from '../ui/Skeleton'
 import { Button } from '../ui/Button'
 import { ErrorState } from '../ui/ErrorState'
 import { ReportStatusBadge } from './ReportStatusBadge'
+import { selectedShown } from './selection'
 import { categoryLabel, categoryOptions, formatDate } from './reportLabels'
 import type { LabBoyReport, ReportListParams, ReportPage, ReportCategory } from '../../types'
 import { DateInput } from '../ui/DateInput'
@@ -29,6 +30,8 @@ interface Props {
   showStudent?: boolean
   emptyText: string
   toolbarExtra?: ReactNode
+  /** Turns on checkboxes for CONFIRMED rows and renders the action for them. */
+  selectionAction?: (ids: number[]) => ReactNode
 }
 
 // ReportList is the shared, server-paginated report table used by the
@@ -37,6 +40,7 @@ interface Props {
 export function ReportList({
   queryKey, fetchPage, statusOptions, courseOptions, showSearch = true,
   showReporter, showStudent = true, emptyText, toolbarExtra,
+  selectionAction,
 }: Props) {
   const navigate = useNavigate()
   const [status, setStatus] = useState(statusOptions[0]?.value ?? '')
@@ -51,7 +55,7 @@ export function ReportList({
     status, q: search.trim(), category, course_id: courseId, date_from: dateFrom, date_to: dateTo,
     page, limit: PAGE_SIZE,
   }
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
     queryKey: [queryKey, params],
     queryFn: () => fetchPage(params),
     placeholderData: keepPreviousData,
@@ -60,19 +64,35 @@ export function ReportList({
   const total = data?.total ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const clearable = rows.filter((r) => r.status === 'CONFIRMED').map((r) => r.id)
+  const picked = selectedShown(rows, selected)
+  function toggle(id: number) {
+    const next = new Set(picked)
+    if (!next.delete(id)) next.add(id)
+    setSelected(next)
+  }
+  // A selection never survives a change of what is on screen.
+  function goTo(p: number) { setPage(p); setSelected(new Set()) }
+
   // Any filter change goes back to the first page.
   function withReset<T>(set: (v: T) => void) {
-    return (v: T) => { set(v); setPage(1) }
+    return (v: T) => { set(v); goTo(1) }
   }
 
   const hasFilters = !!(search || category || courseId || dateFrom || dateTo)
   function clearFilters() {
-    setSearch(''); setCategory(''); setCourseId(0); setDateFrom(''); setDateTo(''); setPage(1)
+    setSearch(''); setCategory(''); setCourseId(0); setDateFrom(''); setDateTo(''); goTo(1)
   }
   const showToolbar = statusOptions.length > 1 || !!toolbarExtra
 
   // คอลัมน์: คนที่ถูกรายงานมาก่อน → วิชา → เรื่อง → (ผู้รายงาน) → วันที่ → สถานะ
   const headers = [
+    ...(selectionAction ? [(
+      <input type="checkbox" aria-label="เลือกทั้งหมด" disabled={isPlaceholderData || clearable.length === 0}
+        checked={clearable.length > 0 && picked.length === clearable.length}
+        onChange={(e) => setSelected(new Set(e.target.checked ? clearable : []))} />
+    )] : []),
     ...(showStudent ? ['นักศึกษา'] : []), 'รายวิชา', 'เรื่องที่รายงาน',
     ...(showReporter ? ['ผู้รายงาน'] : []), 'วันที่เกิดเหตุ', 'สถานะ', '',
   ]
@@ -129,6 +149,8 @@ export function ReportList({
         )}
       </div>
 
+      {selectionAction && <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>{selectionAction(picked)}</div>}
+
       {isError ? (
         <ErrorState onRetry={() => refetch()} />
       ) : (
@@ -159,6 +181,14 @@ export function ReportList({
                   onClick={() => navigate(`/reports/${r.id}`)}
                   onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/reports/${r.id}`) }}
                 >
+                  {selectionAction && (
+                    <td onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                      {r.status === 'CONFIRMED' && (
+                        <input type="checkbox" aria-label={`เลือกรายงานของ ${r.student_name}`}
+                          disabled={isPlaceholderData} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
+                      )}
+                    </td>
+                  )}
                   {showStudent && (
                     <td>
                       <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink-900)' }}>{r.student_name}</div>
@@ -198,9 +228,9 @@ export function ReportList({
           <span>ทั้งหมด {total} รายการ</span>
           {pages > 1 && (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>ก่อนหน้า</Button>
+              <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => goTo(page - 1)}>ก่อนหน้า</Button>
               <span>หน้า {page} / {pages}</span>
-              <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => setPage(page + 1)}>ถัดไป</Button>
+              <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => goTo(page + 1)}>ถัดไป</Button>
             </div>
           )}
         </div>

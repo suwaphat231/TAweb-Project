@@ -175,14 +175,23 @@ export function useApplyLabboy() {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {applyTarget && (
-          <div style={{ fontSize: 14, color: 'var(--ink-700)' }}>
-            <strong>{cleanCourseTitle(applyTarget.title)}</strong>
+          <div style={{ padding: '14px 16px', borderRadius: 10, background: 'var(--primary-50)' }}>
+            <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--ink-900)', lineHeight: 1.45 }}>{cleanCourseTitle(applyTarget.title)}</div>
             {applyTarget.english_title && (
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-500)', textTransform: 'uppercase', marginTop: 2 }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-500)', textTransform: 'uppercase', letterSpacing: '.03em', marginTop: 2 }}>
                 {applyTarget.english_title}
               </div>
             )}
-            <div style={{ marginTop: 4 }}>{applyTarget.instructor_name}</div>
+            <dl className="apply-facts">
+              <dt>ผู้สอน</dt>
+              <dd>{applyTarget.instructor_name}</dd>
+              {timeOptions.length <= 1 && selectedSection?.schedule && (
+                <>
+                  <dt>เวลาเรียน</dt>
+                  <dd style={{ whiteSpace: 'pre-line' }}>{formatSchedule(selectedSection.schedule)}</dd>
+                </>
+              )}
+            </dl>
           </div>
         )}
 
@@ -256,22 +265,13 @@ export function useApplyLabboy() {
               })}
             </div>
           </div>
-        ) : selectedSection ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {selectedSection.schedule && (
-              <div style={{ fontSize: 13, color: selectedSection.conflict_day ? 'var(--amber)' : 'var(--ink-500)', whiteSpace: 'pre-line' }}>
-                {formatSchedule(selectedSection.schedule)}
-              </div>
-            )}
-            {selectedSection.conflict_day && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--amber)', fontWeight: 600,
-                padding: '8px 12px', background: 'var(--amber-bg)', borderRadius: 8 }}>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                  <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-                </svg>
-                ชนกับช่วงเวลาที่ติดเรียน ไม่สามารถสมัครได้
-              </div>
-            )}
+        ) : selectedSection?.conflict_day ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--amber)', fontWeight: 600,
+            padding: '8px 12px', background: 'var(--amber-bg)', borderRadius: 8 }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            ชนกับช่วงเวลาที่ติดเรียน ไม่สามารถสมัครได้
           </div>
         ) : null}
 
@@ -297,28 +297,27 @@ export function useApplyLabboy() {
 
         {requireGradeProof && (
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-700)', marginBottom: 6 }}>
-              แนบรูปภาพเกรด * <span style={{ fontWeight: 400, color: 'var(--ink-400)' }}>(เช่น ภาพจาก MyReg — วิชานี้ต้องแนบเพื่อยืนยันเกรด)</span>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-700)', marginBottom: 6 }}>แนบรูปภาพเกรด *</div>
+            <label className={`apply-upload${fileError ? ' is-error' : ''}`}>
+              <input type="file" accept="image/jpeg,image/png" className="sr-only" onChange={handleFileChange} />
+              <svg aria-hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--primary)', maxWidth: '100%', overflowWrap: 'anywhere' }}>
+                {gradeProofFile ? gradeProofFile.name : 'เลือกรูปภาพ'}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--ink-500)' }}>
+                {gradeProofFile ? 'กดเพื่อเปลี่ยนรูป' : '.jpg หรือ .png ไม่เกิน 5MB · เช่น ภาพจาก MyReg'}
+              </span>
+            </label>
+            {fileError && <div role="alert" style={{ fontSize: 12, color: 'var(--red)', marginTop: 4 }}>{fileError}</div>}
+            <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 8, lineHeight: 1.6 }}>
+              วิชานี้ต้องแนบเพื่อยืนยันเกรด เกรดที่ระบบอ่านได้จะถูกเก็บไว้ ครั้งหน้าไม่ต้องแนบซ้ำ
             </div>
-            <div style={{ fontSize: 12, color: 'var(--ink-500)', marginBottom: 6 }}>
-              ยังไม่มีเกรดวิชานี้ในหน้าตรวจสอบเกรด — เกรดที่ระบบอ่านได้จากรูปนี้จะถูกเก็บไว้ ครั้งหน้าไม่ต้องแนบซ้ำ
-            </div>
-            <input
-              type="file"
-              accept="image/jpeg,image/png"
-              onChange={handleFileChange}
-              style={{ fontSize: 13 }}
-            />
-            {fileError && (
-              <div style={{ fontSize: 12, color: 'var(--red)', marginTop: 4 }}>{fileError}</div>
-            )}
-            {!fileError && gradeProofFile && (
-              <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 4 }}>เลือกไฟล์: {gradeProofFile.name}</div>
-            )}
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', paddingTop: 16, borderTop: '1px solid var(--line)' }}>
           <Button variant="ghost" onClick={() => setApplyTarget(null)}>ยกเลิก</Button>
           <Button
             onClick={confirmApply}

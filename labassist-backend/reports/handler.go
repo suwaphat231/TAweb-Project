@@ -6,9 +6,9 @@
 // opened student reports (off by default; the instructor is warned when the
 // group has fewer than database.MinPeerReportLabBoys). Once CONFIRMED, other
 // instructors see the student flagged as reported when the student applies
-// to their course, and the reported student is told (never by whom) and may
-// appeal once within database.AppealWindow; whoever confirmed the report
-// decides the appeal. Admin may look but not act; staff never see reports.
+// to their course. The reported student is never told and has no appeal
+// (2026-12-03). Admin may look, and may only clear a CONFIRMED report; staff
+// never see reports.
 // It never blocks a student from applying.
 //
 // The feature spans every role, so it lives in its own package instead of
@@ -224,10 +224,6 @@ func writeDBError(c *gin.Context, err error, what string) {
 		c.JSON(http.StatusForbidden, gin.H{"error": courseNotReadyMessage})
 	case errors.Is(err, database.ErrPeerReportsDisabled):
 		c.JSON(http.StatusForbidden, gin.H{"error": peerDisabledMessage})
-	case errors.Is(err, database.ErrAppealClosed):
-		c.JSON(http.StatusConflict, gin.H{"error": "พ้นกำหนดยื่นอุทธรณ์แล้ว"})
-	case errors.Is(err, database.ErrAlreadyAppealed):
-		c.JSON(http.StatusConflict, gin.H{"error": "ยื่นอุทธรณ์ได้เพียง 1 ครั้งต่อบันทึก"})
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "report not found"})
 	default:
@@ -442,21 +438,6 @@ func (h *Handler) ReviewList(c *gin.Context) {
 	h.list(c, func(f *database.ReportFilter) { f.ReviewerID = &actor.ID })
 }
 
-// AppealQueue godoc
-// @Summary      คำอุทธรณ์ของนักศึกษาต่อรายงานที่ฉันเป็นผู้ยืนยัน
-// @Tags         reports
-// @Produce      json
-// @Security     BearerAuth
-// @Param        status  query  string  false  "สถานะ (คั่นด้วย , ได้)"
-// @Param        page    query  int     false  "หน้า"
-// @Param        limit   query  int     false  "จำนวนต่อหน้า (สูงสุด 100)"
-// @Success      200  {object}  ReportPage
-// @Router       /instructor/reports/appeals [get]
-func (h *Handler) AppealQueue(c *gin.Context) {
-	actor := actorFrom(c)
-	h.list(c, func(f *database.ReportFilter) { f.AppealReviewerID = &actor.ID })
-}
-
 // StudentMine godoc
 // @Summary      รายงานที่ฉัน (นักศึกษา) ส่ง พร้อมผลการตรวจสอบของอาจารย์
 // @Tags         reports
@@ -615,12 +596,12 @@ type ActionRequest struct {
 var actionAudit = map[Action]string{
 	ActionSubmit: "submit", ActionWithdraw: "withdraw",
 	ActionConfirm: "confirm", ActionNotSubstantiated: "not_substantiated",
-	ActionAppealUphold: "appeal_uphold", ActionAppealOverturn: "appeal_overturn",
+	ActionAdminClear: "admin_clear",
 }
 
 // Act godoc
 // @Summary      ดำเนินการตาม workflow ของรายงาน
-// @Description  ผู้รายงาน: submit (อาจารย์ส่งแล้วมีผลทันที), withdraw (ต้องระบุ reason; นักศึกษาถอนได้เฉพาะระหว่างรอตรวจ) — อาจารย์ผู้สอนของรายวิชา สำหรับรายงานจากนักศึกษา: confirm หรือ not_substantiated (ต้องระบุ reason)
+// @Description  ผู้รายงาน: submit (อาจารย์ส่งแล้วมีผลทันที), withdraw (ต้องระบุ reason; นักศึกษาถอนได้เฉพาะระหว่างรอตรวจ) — อาจารย์ผู้สอนของรายวิชา สำหรับรายงานจากนักศึกษา: confirm หรือ not_substantiated (ต้องระบุ reason) — แอดมิน: admin_clear ล้างรายงานที่ CONFIRMED
 // @Tags         reports
 // @Accept       json
 // @Produce      json
@@ -665,14 +646,6 @@ func (h *Handler) Act(c *gin.Context) {
 		Review:        rules[action].review,
 		Notifications: notificationsFor(r, action, reason),
 	}
-	if action == ActionAppealUphold || action == ActionAppealOverturn {
-		t.ClearReconsideration = true
-	}
-	if to == models.ReportConfirmed && r.Status != models.ReportConfirmed {
-		deadline := time.Now().Add(database.AppealWindow)
-		t.AppealDeadline = &deadline
-		t.Notifications = append(t.Notifications, database.RecordTakenEffectNotice(r, deadline))
-	}
 	if err := database.ApplyReportTransition(t); err != nil {
 		writeDBError(c, err, "report transition")
 		return
@@ -682,24 +655,8 @@ func (h *Handler) Act(c *gin.Context) {
 }
 
 // notificationsFor tells a student who sent in a report what the instructor
-// decided, and tells the reported student how their appeal ended. (The
-// notice that a report took effect is added in Act, the same for both
-// paths into CONFIRMED.) Nothing sent to the reported student names the
-// reporter or says whether it was a student.
+// decided. Nothing is ever sent to the reported student.
 func notificationsFor(r models.LabBoyReport, action Action, reason string) []models.Notification {
-	if action == ActionAppealUphold || action == ActionAppealOverturn {
-		course := strings.TrimSpace(r.CourseCode + " " + r.CourseTitle)
-		courseID := r.CourseID
-		result := "คงบันทึกเดิม"
-		if action == ActionAppealOverturn {
-			result = "รับอุทธรณ์ — บันทึกนี้ไม่มีผลแล้ว"
-		}
-		body := fmt.Sprintf("ผลอุทธรณ์บันทึกการปฏิบัติงานรายวิชา %s: %s", course, result)
-		if reason != "" {
-			body += "\nเหตุผล: " + reason
-		}
-		return []models.Notification{{UserID: r.StudentID, CourseID: &courseID, Title: "ผลการพิจารณาอุทธรณ์", Body: body}}
-	}
 	if action != ActionConfirm && action != ActionNotSubstantiated {
 		return nil
 	}
@@ -905,103 +862,6 @@ func (h *Handler) ConfirmedHistory(c *gin.Context) {
 		log.Printf("audit history view: %v", err)
 	}
 	c.JSON(http.StatusOK, rows)
-}
-
-// StudentRecords godoc
-// @Summary      บันทึกการปฏิบัติงานที่มีผลกับฉัน (นักศึกษาผู้ถูกรายงาน)
-// @Description  เฉพาะบันทึกที่มีผลแล้ว ไม่ระบุผู้รายงานและไม่บอกว่ามาจากนักศึกษาหรืออาจารย์ — พร้อมสถานะอุทธรณ์
-// @Tags         reports
-// @Produce      json
-// @Security     BearerAuth
-// @Success      200  {array}  models.StudentRecord
-// @Router       /student/reports/about-me [get]
-func (h *Handler) StudentRecords(c *gin.Context) {
-	actor := actorFrom(c)
-	rows, err := database.StudentRecords(actor.ID)
-	if err != nil {
-		log.Printf("student records: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
-		return
-	}
-	c.JSON(http.StatusOK, rows)
-}
-
-// StudentAppeal godoc
-// @Summary      ยื่นอุทธรณ์บันทึกการปฏิบัติงาน (1 ครั้งต่อบันทึก ภายในกำหนด)
-// @Description  ส่งให้อาจารย์ผู้ยืนยันบันทึกพิจารณา — แนบไฟล์ .jpg .png .pdf ได้
-// @Tags         reports
-// @Accept       multipart/form-data
-// @Produce      json
-// @Security     BearerAuth
-// @Param        id       path      int     true   "Report ID"
-// @Param        message  formData  string  true   "เหตุผลที่อุทธรณ์"
-// @Param        files    formData  file    false  "หลักฐาน"
-// @Success      201  {object}  models.StudentRecord
-// @Failure      400  {object}  handlers.ErrorResponse
-// @Failure      404  {object}  handlers.ErrorResponse
-// @Failure      409  {object}  handlers.ErrorResponse
-// @Router       /student/reports/about-me/{id}/appeal [post]
-func (h *Handler) StudentAppeal(c *gin.Context) {
-	actor := actorFrom(c)
-	id, ok := idParam(c, "id")
-	if !ok {
-		return
-	}
-	r, found := database.ReportByID(id)
-	// 404 for anything that is not a record the student was told about.
-	if !found || r.StudentID != actor.ID || r.AppealDeadline == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "report not found"})
-		return
-	}
-	if r.Status != models.ReportConfirmed {
-		c.JSON(http.StatusConflict, gin.H{"error": "บันทึกนี้ไม่มีผลแล้ว จึงไม่ต้องอุทธรณ์"})
-		return
-	}
-	message, err := cleanText(c.PostForm("message"), maxTextLen, "เหตุผลที่อุทธรณ์", true)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	var files []models.LabBoyReportEvidence
-	if form, err := c.MultipartForm(); err == nil && len(form.File["files"]) > 0 {
-		if files, err = readFiles(form.File["files"]); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		if !checkFileQuota(c, r.ID, len(files)) {
-			return
-		}
-	}
-	var notifs []models.Notification
-	if by, _, ok := database.ReportConfirmation(r.ID); ok {
-		course := strings.TrimSpace(r.CourseCode + " " + r.CourseTitle)
-		courseID := r.CourseID
-		notifs = append(notifs, models.Notification{
-			UserID: by, CourseID: &courseID, Title: "มีคำอุทธรณ์บันทึกการปฏิบัติงาน รอการพิจารณา",
-			Body: fmt.Sprintf("%s อุทธรณ์บันทึกที่ท่านยืนยันในรายวิชา %s กรุณาพิจารณาที่เมนู \"บันทึกการปฏิบัติงาน\" > \"คำอุทธรณ์\"", r.StudentName, course),
-		})
-	}
-	_, err = database.AddReportResponse(database.NewReportResponse{
-		Response: models.LabBoyReportResponse{
-			ReportID: r.ID, AuthorID: actor.ID, Kind: models.ResponseReconsideration, Message: message,
-		},
-		Files:                  files,
-		ExpectStatus:           models.ReportConfirmed,
-		RequestReconsideration: true,
-		Notifications:          notifs,
-	})
-	if err != nil {
-		writeDBError(c, err, "student appeal")
-		return
-	}
-	rows, _ := database.StudentRecords(actor.ID)
-	for _, rec := range rows {
-		if rec.ReportID == r.ID {
-			c.JSON(http.StatusCreated, rec)
-			return
-		}
-	}
-	c.JSON(http.StatusCreated, gin.H{"report_id": r.ID})
 }
 
 // PeerReportEligibility is whether students of a course may report each other.

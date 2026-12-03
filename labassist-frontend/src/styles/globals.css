@@ -874,3 +874,13 @@ select.slot-control { width: 100%; cursor: pointer; }
 @media (max-width: 600px) {
   .course-form-row, .course-form-row--wide { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* สมัคร Lab Boy modal */
+.apply-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; font-size: 13px; }
+.apply-facts dt { color: var(--ink-500); }
+.apply-facts dd { margin: 0; color: var(--ink-900); }
+.apply-upload { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 12px; text-align: center;
+  border: 1.5px dashed var(--line); border-radius: 10px; color: var(--ink-400); cursor: pointer; }
+.apply-upload:hover, .apply-upload:focus-within { border-color: var(--primary); background: var(--primary-50); }
+.apply-upload:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.apply-upload.is-error { border-color: var(--red); }

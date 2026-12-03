@@ -23,15 +23,14 @@ import {
 import type { ReportAction, ReportDetail, ReportEvidence } from '../../types'
 
 const actionInfo: Record<ReportAction, { label: string; variant: 'primary' | 'outline' | 'danger-ghost'; needsReason: boolean; prompt: string }> = {
-  submit:   { label: 'ยืนยันส่งรายงาน', variant: 'primary', needsReason: false, prompt: 'การส่งคือการยืนยันรายงาน มีผลทันที อาจารย์รายวิชาอื่นที่นักศึกษาสมัครจะเห็นว่านักศึกษาคนนี้ถูกรายงาน นักศึกษาจะได้รับแจ้ง (ไม่ระบุชื่อผู้รายงาน) และอุทธรณ์ได้ 1 ครั้งภายใน 7 วัน โดยท่านเป็นผู้พิจารณา — ส่งแล้วแก้ไขไม่ได้' },
-  confirm:  { label: 'ยืนยันรายงาน', variant: 'primary', needsReason: false, prompt: 'ยืนยันรายงานที่นักศึกษาส่งมา — รายงานจะมีผลทันที อาจารย์รายวิชาอื่นที่นักศึกษาสมัครจะเห็นว่านักศึกษาคนนี้ถูกรายงาน ผู้ส่งรายงานจะได้รับแจ้งผล นักศึกษาที่ถูกรายงานจะได้รับแจ้ง (ไม่ระบุชื่อผู้รายงาน) และอุทธรณ์ได้ 1 ครั้งภายใน 7 วัน โดยท่านเป็นผู้พิจารณา' },
+  submit:   { label: 'ยืนยันส่งรายงาน', variant: 'primary', needsReason: false, prompt: 'การส่งคือการยืนยันรายงาน มีผลทันที อาจารย์รายวิชาอื่นที่นักศึกษาสมัครจะเห็นว่านักศึกษาคนนี้ถูกรายงาน ระบบไม่แจ้งนักศึกษาที่ถูกรายงาน — ส่งแล้วแก้ไขไม่ได้' },
+  confirm:  { label: 'ยืนยันรายงาน', variant: 'primary', needsReason: false, prompt: 'ยืนยันรายงานที่นักศึกษาส่งมา — รายงานจะมีผลทันที อาจารย์รายวิชาอื่นที่นักศึกษาสมัครจะเห็นว่านักศึกษาคนนี้ถูกรายงาน ผู้ส่งรายงานจะได้รับแจ้งผล ระบบไม่แจ้งนักศึกษาที่ถูกรายงาน' },
   not_substantiated: { label: 'ไม่รับรายงาน', variant: 'outline', needsReason: true, prompt: 'ระบุเหตุผลที่ไม่รับรายงาน — รายงานจะปิดโดยไม่มีผลต่อนักศึกษาที่ถูกรายงาน ผู้ส่งรายงานจะเห็นผลพร้อมเหตุผลนี้ เปลี่ยนภายหลังไม่ได้' },
   withdraw: { label: 'ถอนรายงาน', variant: 'danger-ghost', needsReason: true, prompt: 'ระบุเหตุผลที่ถอนรายงาน — รายงานจะไม่มีผลอีกต่อไป ประวัติการดำเนินการยังถูกเก็บไว้' },
-  appeal_uphold:   { label: 'คงผลเดิม (ไม่รับอุทธรณ์)', variant: 'outline', needsReason: true, prompt: 'ระบุเหตุผลที่คงผลเดิม — รายงานยังมีผลต่อไป นักศึกษาจะเห็นผลพร้อมเหตุผลนี้ และอุทธรณ์ซ้ำไม่ได้ ผลนี้เป็นที่สุด' },
-  appeal_overturn: { label: 'รับอุทธรณ์ (ไม่มีมูล)', variant: 'primary', needsReason: true, prompt: 'ระบุเหตุผลที่รับอุทธรณ์ — รายงานจะเปลี่ยนเป็น "ไม่มีมูล" และไม่มีผลต่อนักศึกษาอีก อาจารย์รายวิชาอื่นจะไม่เห็นรายงานนี้ ผลนี้เป็นที่สุด' },
+  admin_clear:     { label: 'ล้างรายงาน', variant: 'danger-ghost', needsReason: false, prompt: 'ล้างรายงานนี้ — รายงานจะไม่มีผลต่อนักศึกษาอีก ประวัติยังถูกเก็บไว้ กู้คืนไม่ได้' },
 }
 
-const ACTION_ORDER: ReportAction[] = ['submit', 'confirm', 'not_substantiated', 'appeal_overturn', 'appeal_uphold', 'withdraw']
+const ACTION_ORDER: ReportAction[] = ['submit', 'confirm', 'not_substantiated', 'withdraw', 'admin_clear']
 
 function Section({ title, children, extra, count }: { title: string; children: ReactNode; extra?: ReactNode; count?: number }) {
   return (
@@ -78,7 +77,7 @@ export default function ReportDetailPage() {
 
   function refresh() {
     qc.invalidateQueries({ queryKey: ['report-detail', reportId] })
-    for (const k of ['instructor-reports', 'instructor-review-reports', 'instructor-appeal-reports', 'student-reports', 'admin-reports']) qc.invalidateQueries({ queryKey: [k] })
+    for (const k of ['instructor-reports', 'instructor-review-reports', 'student-reports', 'admin-reports']) qc.invalidateQueries({ queryKey: [k] })
   }
 
   const actMut = useMutation({
@@ -154,7 +153,7 @@ export default function ReportDetailPage() {
       : user?.role === 'instructor' || (user?.role === 'admin' && r.reporter_id === user.id)
         ? [{ label: 'บันทึกการปฏิบัติงาน', to: '/instructor/reports' }, { label: r.course_code, to: `/instructor/reports/courses/${r.course_id}` }]
         : [{ label: 'นักศึกษาที่ถูกรายงาน', to: '/admin/reports' }]
-  const readOnly = user?.role === 'admin' && r.reporter_id !== user.id
+  const readOnly = user?.role === 'admin' && r.reporter_id !== user.id && actions.length === 0
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto' }}>
@@ -169,15 +168,6 @@ export default function ReportDetailPage() {
         <div role="note" style={{ display: 'flex', gap: 10, alignItems: 'center', background: 'var(--blue-bg)', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 14px', fontSize: 14, color: 'var(--ink-700)', marginBottom: 16 }}>
           <Icon name="alert" size={18} style={{ color: 'var(--primary)' }} />
           ดูได้อย่างเดียว — {fromStudent ? 'การยืนยันหรือไม่รับรายงานของนักศึกษาเป็นของอาจารย์ผู้สอนของรายวิชา' : 'การยืนยันหรือถอนรายงานเป็นของอาจารย์ผู้รายงานเท่านั้น'}
-        </div>
-      )}
-
-      {r.reconsideration_requested_at && r.status === 'CONFIRMED' && (
-        <div role="note" style={{ display: 'flex', gap: 10, alignItems: 'center', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 10, padding: '12px 14px', fontSize: 14, color: 'var(--ink-700)', marginBottom: 16 }}>
-          <Icon name="alert" size={18} style={{ color: '#B45309' }} />
-          {d.allowed_actions.includes('appeal_uphold')
-            ? 'นักศึกษาที่ถูกรายงานยื่นอุทธรณ์ — อ่านคำอุทธรณ์ด้านล่าง แล้วกด "รับอุทธรณ์" หรือ "คงผลเดิม" พร้อมเหตุผล (พิจารณาได้ครั้งเดียว)'
-            : 'นักศึกษาที่ถูกรายงานยื่นอุทธรณ์ อยู่ระหว่างรออาจารย์ผู้ยืนยันรายงานพิจารณา'}
         </div>
       )}
 
@@ -215,7 +205,7 @@ export default function ReportDetailPage() {
           </Section>
 
           {d.responses.length > 0 && (
-          <Section title="คำอุทธรณ์และคำชี้แจงของนักศึกษา" count={d.responses.length}>
+          <Section title="คำชี้แจงของนักศึกษา" count={d.responses.length}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {d.responses.map((resp) => {
                   const fromStudent = resp.author_role === 'student'
@@ -311,7 +301,7 @@ export default function ReportDetailPage() {
         footer={pendingAction && <>
           <Button variant="outline" onClick={() => setPendingAction(null)} disabled={actMut.isPending}>ยกเลิก</Button>
           <Button
-            variant={pendingAction === 'withdraw' || pendingAction === 'not_substantiated' || pendingAction === 'appeal_uphold' ? 'danger' : 'primary'}
+            variant={pendingAction === 'withdraw' || pendingAction === 'not_substantiated' || pendingAction === 'admin_clear' ? 'danger' : 'primary'}
             loading={actMut.isPending}
             disabled={actionInfo[pendingAction].needsReason && !reason.trim()}
             onClick={() => actMut.mutate({ action: pendingAction, why: reason.trim() })}

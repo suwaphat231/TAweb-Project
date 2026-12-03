@@ -69,8 +69,31 @@ func TestOnlyReporterActs(t *testing.T) {
 				t.Errorf("%s by %s/%d must be forbidden, got %v", act, a.Role, a.ID, d)
 			}
 		}
-		if got := AllowedActions(report(models.ReportConfirmed), a); len(got) != 0 {
+		got := AllowedActions(report(models.ReportConfirmed), a)
+		if a == adminUser {
+			if len(got) != 1 || got[0] != ActionAdminClear {
+				t.Errorf("admin: want [admin_clear], got %v", got)
+			}
+		} else if len(got) != 0 {
 			t.Errorf("%s/%d must have no actions, got %v", a.Role, a.ID, got)
+		}
+	}
+}
+
+// Admin clears a record in force, with no reason to give; nobody else can.
+func TestAdminClear(t *testing.T) {
+	for _, s := range allStatuses {
+		to, d := CheckAction(report(s), adminUser, ActionAdminClear, "")
+		if s == models.ReportConfirmed && (d != nil || to != models.ReportWithdrawn) {
+			t.Errorf("clear CONFIRMED: want WITHDRAWN, got %q denial=%v", to, d)
+		}
+		if s != models.ReportConfirmed && d == nil {
+			t.Errorf("clear from %s must be rejected", s)
+		}
+	}
+	for _, a := range []Actor{reporter, otherInst, student, staffUser} {
+		if _, d := CheckAction(report(models.ReportConfirmed), a, ActionAdminClear, ""); d == nil || !d.Forbidden {
+			t.Errorf("clear by %s/%d must be forbidden, got %v", a.Role, a.ID, d)
 		}
 	}
 }

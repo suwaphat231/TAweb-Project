@@ -11,7 +11,7 @@ type Actor struct {
 	// teaches the report's course. Only then may they review it.
 	CourseInstructor bool
 	// Confirmer is set by the handler when the actor is the one who made the
-	// report take effect. They decide the reported student's appeal.
+	// report take effect; they may always open it.
 	Confirmer bool
 }
 
@@ -24,11 +24,11 @@ func (a Actor) isStudent() bool    { return a.Role == string(models.RoleStudent)
 // A report an instructor files takes effect (CONFIRMED) as soon as they
 // submit it. A report a student sends in about another Lab Boy of the same
 // course starts SUBMITTED and has no effect until the course's instructor
-// confirms it — or rejects it, with a reason. Admin may only look.
+// confirms it — or rejects it, with a reason. Admin's one action is to clear a
+// record in force (CONFIRMED → WITHDRAWN) when the instructor reports back
+// that it was unfounded.
 //
-// Once a report takes effect the reported student is told (without who
-// filed it) and may appeal once; whoever confirmed it then upholds it or
-// overturns it to NOT_SUBSTANTIATED. That decision is final.
+// The reported student is never told and has no appeal.
 type Action string
 
 const (
@@ -36,8 +36,7 @@ const (
 	ActionWithdraw         Action = "withdraw"
 	ActionConfirm          Action = "confirm"
 	ActionNotSubstantiated Action = "not_substantiated"
-	ActionAppealUphold     Action = "appeal_uphold"
-	ActionAppealOverturn   Action = "appeal_overturn"
+	ActionAdminClear       Action = "admin_clear"
 )
 
 type actorKind int
@@ -45,7 +44,7 @@ type actorKind int
 const (
 	byReporter actorKind = iota
 	byReviewer
-	byAppealReviewer
+	byAdmin
 )
 
 type transitionRule struct {
@@ -54,8 +53,6 @@ type transitionRule struct {
 	by          actorKind
 	needsReason bool
 	review      *models.ReviewDecision
-	// needsAppeal: only while the reported student's appeal waits.
-	needsAppeal bool
 }
 
 func decision(d models.ReviewDecision) *models.ReviewDecision { return &d }
@@ -87,21 +84,15 @@ var rules = map[Action]transitionRule{
 		from: []models.ReportStatus{models.ReportSubmitted}, to: models.ReportNotSubstantiated,
 		by: byReviewer, needsReason: true, review: decision(models.DecisionNotSubstantiated),
 	},
-	ActionAppealUphold: {
-		from: []models.ReportStatus{models.ReportConfirmed}, to: models.ReportConfirmed,
-		by: byAppealReviewer, needsReason: true, needsAppeal: true,
-		review: decision(models.DecisionDeclineReconsideration),
-	},
-	ActionAppealOverturn: {
-		from: []models.ReportStatus{models.ReportConfirmed}, to: models.ReportNotSubstantiated,
-		by: byAppealReviewer, needsReason: true, needsAppeal: true,
-		review: decision(models.DecisionNotSubstantiated),
+	ActionAdminClear: {
+		from: []models.ReportStatus{models.ReportConfirmed}, to: models.ReportWithdrawn, by: byAdmin,
 	},
 }
 
 // allActions is the order AllowedActions reports them in.
 var allActions = []Action{
-	ActionSubmit, ActionWithdraw, ActionConfirm, ActionNotSubstantiated, ActionAppealUphold, ActionAppealOverturn,
+	ActionSubmit, ActionWithdraw, ActionConfirm, ActionNotSubstantiated,
+	ActionAdminClear,
 }
 
 // Denial explains why an action is not allowed. Forbidden means the actor
@@ -135,13 +126,10 @@ func CheckAction(r models.LabBoyReport, actor Actor, action Action, reason strin
 		if !actor.isInstructor() || !actor.CourseInstructor || r.ReporterID == actor.ID || r.ReporterRole != string(models.RoleStudent) {
 			return "", &Denial{Forbidden: true, Message: "พิจารณารายงานได้เฉพาะอาจารย์ผู้สอนของรายวิชานั้น"}
 		}
-	case byAppealReviewer:
-		if !actor.isInstructor() || !actor.Confirmer {
-			return "", &Denial{Forbidden: true, Message: "พิจารณาอุทธรณ์ได้เฉพาะอาจารย์ผู้ยืนยันรายงานนี้"}
+	case byAdmin:
+		if !actor.isAdmin() {
+			return "", &Denial{Forbidden: true, Message: "เฉพาะแอดมินเท่านั้นที่ล้างรายงานได้"}
 		}
-	}
-	if rule.needsAppeal && r.ReconsiderationRequestedAt == nil {
-		return "", &Denial{Message: "ไม่มีคำอุทธรณ์ที่รอพิจารณา"}
 	}
 	if !statusIn(r.Status, rule.from) {
 		return "", &Denial{Message: "ไม่สามารถทำรายการนี้ในสถานะปัจจุบันของรายงานได้"}
@@ -177,9 +165,7 @@ func AllowedActions(r models.LabBoyReport, actor Actor) []Action {
 // it, admin (read-only), and — for a report a student sent in — the
 // instructors of its course, who review it. Other instructors learn a
 // student was reported only through the applicant list (ConfirmedHistory).
-// The reported student never opens the report itself; they get a redacted
-// record (database.StudentRecords) once it takes effect. Whoever confirmed
-// it can always open it, to decide an appeal.
+// The reported student never sees it. Whoever confirmed it can always open it.
 func CanView(r models.LabBoyReport, actor Actor) bool {
 	switch {
 	case actor.isAdmin():

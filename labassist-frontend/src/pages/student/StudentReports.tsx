@@ -16,7 +16,6 @@ import { Skeleton, SkeletonCard } from '../../components/ui/Skeleton'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { ErrorState } from '../../components/ui/ErrorState'
 import { Icon } from '../../components/reports/ReportIcons'
-import { StudentRecordList } from '../../components/reports/StudentRecordList'
 import { useToast } from '../../hooks/useToast'
 import { formatSchedule } from '../../utils/schedule'
 import type { Application, ReportCategory, ReportInput } from '../../types'
@@ -24,7 +23,6 @@ import type { Application, ReportCategory, ReportInput } from '../../types'
 const MAIN_TABS = [
   { value: 'courses', label: 'รายวิชาและเพื่อนร่วมแล็บ' },
   { value: 'history', label: 'รายงานที่ฉันส่ง' },
-  { value: 'about-me', label: 'บันทึกเกี่ยวกับฉัน' },
 ]
 
 const CATEGORY_OPTIONS = [
@@ -363,7 +361,6 @@ export default function StudentReports() {
         </div>
       )}
 
-      {tab === 'about-me' && <StudentRecordList />}
 
       {/* Report Modal */}
       {reportTarget && (
@@ -431,7 +428,7 @@ export default function StudentReports() {
 
             <p style={{ fontSize: 12, color: 'var(--ink-500)', margin: 0 }}>
               รายงานจะส่งให้อาจารย์ผู้สอนของรายวิชานี้ตรวจสอบ และมีผลเมื่ออาจารย์ยืนยันเท่านั้น อาจารย์จะเห็นชื่อผู้รายงาน
-              หากอาจารย์ยืนยัน ผู้ถูกรายงานจะได้รับแจ้งเรื่องและรายละเอียดเหตุการณ์ (ไม่ระบุว่าใครเป็นผู้รายงาน) และยื่นอุทธรณ์ได้ 1 ครั้ง — โปรดเขียนตามข้อเท็จจริง
+              หากอาจารย์ยืนยัน อาจารย์รายวิชาอื่นจะเห็นว่าผู้ถูกรายงานถูกรายงาน โดยระบบไม่แจ้งผู้ถูกรายงาน — โปรดเขียนตามข้อเท็จจริง
               ส่งได้วันละ 1 รายงาน
             </p>
 

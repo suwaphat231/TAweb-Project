@@ -106,8 +106,6 @@ func Setup(r *gin.Engine, cfg *config.Config) {
 			// confirms or rejects it.
 			studentGroup.GET("/student/reports", reportH.StudentMine)
 			studentGroup.POST("/student/reports", reportH.StudentCreate)
-			studentGroup.GET("/student/reports/about-me", reportH.StudentRecords)
-			studentGroup.POST("/student/reports/about-me/:id/appeal", reportH.StudentAppeal)
 			studentGroup.GET("/student/courses/:id/report-eligibility", reportH.StudentReportEligibility)
 			// OCR: อ่านข้อมูลนักศึกษาจากเอกสาร/บัตรนักศึกษา
 			studentGroup.GET("/student/profile/ocr-jobs", studentH.GetOCRJobs)
@@ -150,7 +148,6 @@ func Setup(r *gin.Engine, cfg *config.Config) {
 			// Lab Boy performance reports (filed by the course's instructor)
 			instructor.GET("/instructor/reports", reportH.ListMine)
 			instructor.GET("/instructor/reports/review", reportH.ReviewList)
-			instructor.GET("/instructor/reports/appeals", reportH.AppealQueue)
 			instructor.GET("/instructor/courses/:id/peer-reports", reportH.InstructorPeerReportSetting)
 			instructor.PUT("/instructor/courses/:id/peer-reports", reportH.SetInstructorPeerReportSetting)
 			instructor.POST("/instructor/reports", reportH.CreateReport)
@@ -261,7 +258,8 @@ func Setup(r *gin.Engine, cfg *config.Config) {
 		adminGroup.Use(middleware.RequireRole("admin"))
 		{
 			adminGroup.GET("/admin/stats", adminH.Stats)
-			// Every Lab Boy report, read-only — only instructors file and confirm them.
+			// Every Lab Boy report — only instructors file and confirm them; admin
+			// can clear one through /reports/:id/actions.
 			adminGroup.GET("/admin/reports", reportH.ReviewQueue)
 			adminGroup.GET("/admin/users", adminH.Users)
 			adminGroup.POST("/admin/users", adminH.CreateUser)
